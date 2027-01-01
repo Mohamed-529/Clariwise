@@ -1,3 +1,4 @@
+import {ruleKind} from "./constraints";
 import { deriveTerms, isReference, restrictedSpeaker } from "./terms";
 import { quantityConflicts } from "./quantities";
 import type {
@@ -547,6 +548,7 @@ export function verifyAndGateSuggestion(
     const parts = context.split(/[,;]?\s+(?:but|whereas|while|and)\s+(?=(?:we|they|the client|you|i|no |do not|must not|without |will |must |shall |it |these |their ))/i);
     const local = parts.filter(part=>part.includes(span.exactText));
     const clause = local.length===1 ? local[0] : context;
+    const kind=ruleKind(clause);
     const clauseSmells = detectSmellsInText(clause);
     clauseSmells.forEach((s) => {
       if (!smells.includes(s.label)) smells.push(s.label);
@@ -595,6 +597,8 @@ export function verifyAndGateSuggestion(
           explanation: guardrailReason,
         });
       }
+    } else if(kind==="missing"){
+      finalStatus="missing"; commitment="unverified"; intent="tentative";
     } else if (isApprovalGate) {
       // Pre-execution approval blocker stays visible as a gated dependency, never an unlocked execution commitment
       finalCategory = "dependency";
@@ -627,6 +631,12 @@ export function verifyAndGateSuggestion(
           explanation: guardrailReason,
         });
       }
+    } else if(kind==="constraint"){
+      finalCategory="constraint";
+      // A model may phrase the title as the prohibited action, so keep ambiguous reversals open.
+      if(finalStatus==="excluded") finalStatus="unclear";
+      commitment=finalStatus==="confirmed"?"client_committed":"unverified";
+      intent=finalStatus==="confirmed"?"mandatory":"tentative";
     } else if (compoundMatch && finalStatus !== "excluded") {
       // Compound preference + exclusion ("dark colour but not black"):
       // Keep the positive preference (unclear if vague) and emit a separate excluded item below
@@ -734,7 +744,7 @@ export function verifyAndGateSuggestion(
     });
 
     // If compound preference + exclusion existed, ensure the explicit exclusion is split out separately
-    if (compoundMatch && finalStatus !== "excluded") {
+    if (compoundMatch && !kind && finalStatus !== "excluded") {
       const excludedPhrase = compoundMatch[2].trim();
       const exSpan = findVerifiedSpan(originalText, excludedPhrase);
       const alreadyHasEx = verifiedItems.some(
@@ -821,7 +831,7 @@ export function verifyAndGateSuggestion(
         (vc.quoteB === dc.quoteA && vc.quoteA === dc.quoteB)
     );
     if (!alreadyExists) verifiedConflicts.push(dc);
-    else if(dc.id.startsWith("bounds-")){
+    else if(dc.evidence || dc.id.startsWith("bounds-")){
       const idx=verifiedConflicts.findIndex(vc=>(vc.quoteA===dc.quoteA && vc.quoteB===dc.quoteB)||(vc.quoteA===dc.quoteB && vc.quoteB===dc.quoteA));
       if(idx>=0) verifiedConflicts[idx]=dc;
     }
@@ -928,7 +938,7 @@ export function runDeterministicOfflineAnalysis(
     }
 
     const compoundEx = !/\bwithout (?:any )?(?:extra|additional)\b/i.test(sentence) && COMPOUND_EXCLUSION_RE.exec(sentence);
-    if (compoundEx) {
+    if (compoundEx && !ruleKind(sentence)) {
       const prefPart = compoundEx[1].trim();
       const exclPart = compoundEx[2].trim();
       items.push({
@@ -966,6 +976,10 @@ export function runDeterministicOfflineAnalysis(
       continue;
     }
 
+    if(ruleKind(sentence)){
+      items.push({title:ruleKind(sentence)==="missing"?"Decision needed":"Required constraint",detail:sentence,category:"constraint",status:ruleKind(sentence)==="missing"?"missing":"confirmed",owner:"shared",sourceQuote:sentence,phase:null});
+      continue;
+    }
     if (isExclusion(sentence)) {
       items.push({
         title: "Explicit client exclusion",

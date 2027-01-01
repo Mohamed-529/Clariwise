@@ -86,6 +86,7 @@ export const ConflictItemSchema = z.object({
   id: z.string(),
   title: z.string(),
   severity: z.enum(["critical", "warning"]),
+  evidence: z.array(z.string()).optional(),
   quoteA: z.string(),
   spanAStart: z.number().int().nullable().default(null),
   spanAEnd: z.number().int().nullable().default(null),
@@ -191,6 +192,7 @@ export interface ReplyProposal {
   id: string;
   action:
     | "review_terms"
+    | "record_revision"
     | "confirm_item"
     | "exclude_item"
     | "add_confirmed"

@@ -114,6 +114,14 @@ export function generateReplyProposals(
   const clauses = splitReplyClauses(rawReply);
   const total = extractAuthoritativeBudgetInr(rawReply);
   const proposals: ReplyProposal[] = [];
+  const revises = /\b(?:withdraws?|withdrawn|replaces?|supersedes?|overrides?|no longer required|accepts? the actual|authori[sz]es?|instead of|now be|now requires?)\b/i;
+  // An explicit correction must identify a single conflict, not merely share a common word.
+  const ranked = brief.conflicts.filter(c=>!c.resolved && !c.id.startsWith("bounds-") && !c.evidence?.length)
+    .map(c=>({c,score:tokenOverlapScore(rawReply,c.title+" "+c.quoteA+" "+c.quoteB)})).sort((a,b)=>b.score-a.score);
+  const explicit = revises.test(rawReply) && !/\b(?:might|under review|pending|decide later|not yet|considering)\b/i.test(rawReply)
+    && ranked[0]?.score>=2 && ranked[0].score>(ranked[1]?.score??0) ? ranked[0].c : undefined;
+  if(explicit) proposals.push({id:"review-resolution",action:"resolve_conflict",targetId:explicit.id,
+    label:"Review resolution · "+explicit.title,evidenceQuote:rawReply.trim(), accepted:false});
   const current = brief.terms ?? deriveTerms(brief.originalText);
   const revised = revisedTerms(brief.originalText, current, rawReply);
   if (revised)
@@ -143,6 +151,16 @@ export function generateReplyProposals(
       restrictedSpeaker(rawReply, rawReply.indexOf(clause))
     )
       continue;
+    if (/\b(?:being reviewed|under review|will decide later|not yet decided)\b/i.test(clause))continue;
+    if (/\b(?:correction|actually|incorrectly|will now|now be|has changed|rescheduled|updated|revised|withdraws?|supersedes?|overrides?)\b/i.test(clause) &&
+        !/\b(?:might|maybe|unapproved|not yet|pending)\b|₹|\b(?:budget|working days?)\b/i.test(clause)){
+      const candidates=brief.items.filter(i=>i.status==="confirmed" && !i.supersededBy && !i.resolutionHistory.some(h=>h.source==="manual_edit"))
+       .map(i=>({i,score:tokenOverlapScore(clause,i.detail)})).sort((a,b)=>b.score-a.score);
+      const target=candidates[0]?.score>=2 && candidates[0].score>(candidates[1]?.score??0) ? candidates[0].i : null;
+      proposals.push({id:"revision-"+proposals.length,action:"record_revision",targetId:target?.id??null,
+        label:target?"Review replacement for "+target.title:"Record clarification for review",evidenceQuote:clause,accepted:!target});
+      continue;
+    }
     if (due && /completed on/i.test(clause)) continue;
     if (
       revised &&
@@ -320,7 +338,7 @@ export function generateReplyProposals(
       .sort((a, b) => b.score - a.score)[0];
 
     if (
-      bestConflict &&
+      !explicit && bestConflict &&
       bestConflict.score >= 1 &&
       /\b(pilot|staging|public|prefer|use|instead|go\s+with|confirm|final|stick\s+to|choose)\b/i.test(
         clause,
@@ -387,7 +405,7 @@ export function generateReplyProposals(
 
     // 7. Mark directly answered open clarification questions
     for (const q of brief.questions) {
-      if (q.answered) continue;
+      if (q.answered || brief.conflicts.some(c=>c.question===q.question && !c.resolved)) continue;
       if (tokenOverlapScore(clause, `${q.question} ${q.reason}`) >= 1) {
         if (
           !proposals.some(
@@ -644,6 +662,21 @@ export function applyReplyProposals(
             }
           : i,
       );
+    } else if (prop.action === "record_revision") {
+      const target=items.find(i=>i.id===prop.targetId);
+      const id="revision-"+now+"-"+prop.id;
+      if(target){
+        target.supersededBy=id;
+        target.humanApproved=false;
+        target.status="unclear";
+        target.resolutionHistory.push({timestamp:now,source:"client_reply",action:"Superseded",note:prop.evidenceQuote});
+      }
+      items.unshift({id,title:"Client clarification",detail:prop.evidenceQuote,category:"constraint",
+        status:"unclear",owner:"tbd",sourceQuote:prop.evidenceQuote,spanStart:null,spanEnd:null,
+        sourceVersion:brief.clientReplyLog.length+2,authorityLevel:"unspecified",intent:"tentative",
+        commitment:"unverified",humanApproved:false,conflictIds:[],dependencies:[],supersededBy:null,
+        resolutionHistory:[{timestamp:now,source:"client_reply",action:"Clarification",note:prop.evidenceQuote}],
+        guardrailReason:"Review affected requirements before committing.",smells:[],phase:null,minHours:null,maxHours:null});
     } else if (prop.action === "add_confirmed") {
       const newItem: BriefItem = {
         id: `reply-conf-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -717,6 +750,8 @@ export function applyReplyProposals(
       };
       items = [gateItem, ...items];
     } else if (prop.action === "resolve_conflict" && prop.targetId) {
+      const resolved=conflicts.find(c=>c.id===prop.targetId);
+      for(const q of questions) if(q.question===resolved?.question){q.answered=true;q.clientAnswer=prop.evidenceQuote;}
       conflicts = conflicts.map((c) =>
         c.id === prop.targetId
           ? { ...c, resolved: true, resolutionNote: prop.evidenceQuote }

@@ -18,7 +18,7 @@ const CONCRETE_DATE_OR_DURATION_RE =
   /\b(?:\d{1,2}\s+(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+\d{1,2}|\d{4}-\d{2}-\d{2}|\d+\s*(?:working\s+)?(?:days?|weeks?|months?)|(?:one|two|three|four|five|six|seven|eight|nine|ten)\s+(?:working\s+)?(?:days?|weeks?|months?))\b/i;
 
 const ACCEPTANCE_RE =
-  /\b(acceptance\s+criteria|sign[- ]?off|approved?\s+when|we\s+will\s+accept\s+once|accept\s+once|work\s+is\s+complete\s+when|complete\s+when|inspect\s+before\s+acceptance|proof\s+of\s+delivery|written\s+approval|in\s+good\s+condition|success\s+criteria|definition\s+of\s+done|uat|verified?\s+when)\b/i;
+  /\b(acceptance\s+(?:criteria|requires|depends|means|is conditional)|accepted (?:once|when|after|if)|completion requires|deemed complete|success requires|sign[- ]?off|approved?\s+when|we\s+will\s+accept\s+once|accept\s+once|work\s+is\s+complete\s+when|complete\s+when|inspect\s+before\s+acceptance|proof\s+of\s+delivery|written\s+approval|in\s+good\s+condition|success\s+criteria|definition\s+of\s+done|uat|verified?\s+when)\b/i;
 
 const BOUNDARY_OR_QTY_RE =
   /\b(\d+\s*(?:pages?|screens?|endpoints?|modules?|emails?|posts?|videos?|articles?|slides?|deliverables?|sections?|units?|pieces?|items?|guests?|plates?|boxes?|hours?|days?|sessions?|batches?|documents?|words?)|(?:one|two|three|four|five|six|seven|eight|nine|ten)\s*(?:pages?|modules?|deliverables?|units?|batches?|items?)|exact\s+deliverables)\b/i;
@@ -104,7 +104,8 @@ export function augmentAdaptiveMissingDecisions(
   items: BriefItem[],
   questions: ClarificationQuestion[]
 ): { items: BriefItem[]; questions: ClarificationQuestion[] } {
-  const nextItems = [...items];
+  const nextItems = items.filter(i=>!(i.status==="missing" && ACCEPTANCE_RE.test(originalText) &&
+    /^(?:acceptance(?: and sign-off)? criteria|definition of done|completion criteria)$/i.test(i.title.trim())));
   const nextQuestions = [...questions];
 
   for (const check of ADAPTIVE_CHECKS) {

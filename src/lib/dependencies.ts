@@ -1,3 +1,4 @@
+import {accessEdges,sequentialLimit} from "./constraints";
 import { numberValue } from "./terms";
 import type { ConflictItem } from "./types";
 
@@ -48,7 +49,7 @@ function parseSimpleDate(clause: string): number | null {
 export function detectTemporalAndDependencyConflicts(
   source: string,
 ): ConflictItem[] {
-  const conflicts: ConflictItem[] = [];
+  const conflicts: ConflictItem[] = sequentialLimit(source);
   const sentences = source
     .split(/(?<=[.!?])\s+|\n+/)
     .map((s) => s.trim())
@@ -60,6 +61,8 @@ export function detectTemporalAndDependencyConflicts(
     /\b([a-z0-9][a-z0-9\s-]{1,30}?)\s+(?:depends\s+on|requires|cannot\s+start\s+until|waits\s+for)\s+([a-z0-9][a-z0-9\s-]{1,30}?)(?:[.!?,;]|$)/i;
 
   for (const s of sentences) {
+    if (/\b(?:alternative|hypothetical|example|previously|optional)\b/i.test(s)) continue;
+    edges.push(...accessEdges(s));
     const m = s.match(depRe);
     if (m) {
       const from = m[1].trim().toLowerCase();
@@ -77,7 +80,7 @@ export function detectTemporalAndDependencyConflicts(
     value
       .toLowerCase()
       .trim()
-      .replace(/^(?:a |the )/, "")
+      .replace(/^(?:a |an |the )/, "")
       .replace(/[- ]+/g, " ");
   for (const sentence of sentences) {
     const m = sentence.match(
@@ -115,6 +118,7 @@ export function detectTemporalAndDependencyConflicts(
           id: "conflict-cycle-" + (conflicts.length + 1),
           title: "Circular task dependency",
           severity: "critical",
+          evidence: [...new Set(cycle.map(e=>e.sentence))],
           quoteA: a,
           spanAStart: i,
           spanAEnd: i + a.length,

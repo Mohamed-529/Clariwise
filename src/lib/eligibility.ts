@@ -153,7 +153,7 @@ export function enforceConflictConsequences(
       const matchesA = textMatchesQuote(item, c.quoteA);
       const matchesB = textMatchesQuote(item, c.quoteB);
 
-      if (overlapsA || overlapsB || matchesA || matchesB) {
+      if (overlapsA || overlapsB || matchesA || matchesB || c.evidence?.some(q=>textMatchesQuote(item,q))) {
         matchedConflictIds.add(c.id);
         if (!c.affectedItemIds.includes(item.id)) {
           c.affectedItemIds.push(item.id);

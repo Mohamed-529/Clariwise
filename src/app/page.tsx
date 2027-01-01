@@ -608,7 +608,7 @@ export default function HomePage() {
           <div>
             <h2>{activeView === "changes" ? "Check the commitment" :
               conflicts ? "Resolve conflicting instructions" : openQuestions ? "Clarify the open questions" : "Review the scope"}</h2>
-            <p role="status">{draftChanged ? "Showing the previous review. Select Review brief to update it." : [brief.aiNotice, brief.terms && describeTerms(brief.terms)].filter(Boolean).join(" · ")}</p>
+            <p role="status">{draftChanged ? "Showing the previous review. Select Review brief to update it." : [brief.mode==="offline_deterministic" && !/offline/i.test(brief.aiNotice??"") ? "Offline review" : "", brief.aiNotice, brief.terms && describeTerms(brief.terms)].filter(Boolean).join(" · ")}</p>
           </div>
           <nav aria-label="Jump to section">
             {activeView === "review" ? <>
