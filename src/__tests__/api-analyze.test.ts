@@ -82,7 +82,7 @@ describe("POST /api/analyze — Dedup, Rate Limit, Size Limit & Mocked Provider 
 
     expect(providerCalls).toBe(1);
     expect(responses.every((r) => r.status === 200)).toBe(true);
-    const dedupHeaders = responses.map((r) => r.headers.get("X-BriefReady-Deduplicated"));
+    const dedupHeaders = responses.map((r) => r.headers.get("X-ClariWise-Deduplicated"));
     expect(dedupHeaders.filter((h) => h === "1").length).toBe(9);
   });
 

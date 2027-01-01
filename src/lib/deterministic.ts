@@ -176,7 +176,7 @@ export function detectDateConflicts(source: string): ConflictItem[] {
 }
 
 /**
- * Core BriefReady Verification Gate:
+ * Core ClariWise Verification Gate:
  * Takes raw AI suggestions (or deterministic candidates) and enforces:
  * 1. Exact/normalized source quote verification (unverified Confirmed -> downgraded to Unclear or rejected)
  * 2. Negation / Explicit Exclusion guard ("no payments", "no blog" -> cannot enter Confirmed)

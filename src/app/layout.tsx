@@ -15,7 +15,7 @@ const plusJakarta = Plus_Jakarta_Sans({
 });
 
 export const metadata: Metadata = {
-  title: "BriefReady — Project Brief Review",
+  title: "ClariWise — Project Brief Review",
   description:
     "Turn an incomplete client message into a verified project brief, conflict check, feasibility verdict, and scope-change estimate.",
 };

@@ -12,7 +12,7 @@ import { redactForAi } from "@/lib/redact";
 import { BENCHMARK_BRIEFS } from "@/lib/presets";
 import type { RawAiSuggestion } from "@/lib/types";
 
-describe("BriefReady Round 1 Benchmark Suite (B01–B10 + FP01–FP06)", () => {
+describe("ClariWise Round 1 Benchmark Suite (B01–B10 + FP01–FP06)", () => {
   it("B01: Confirms booking, keeps ASAP/modern unclear, excludes launch payments", () => {
     const res = runDeterministicOfflineAnalysis(BENCHMARK_BRIEFS.B01);
     const excluded = res.items.filter((i) => i.status === "excluded");

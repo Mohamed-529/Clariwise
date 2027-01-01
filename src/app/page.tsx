@@ -29,7 +29,7 @@ const ScopeChangesView = dynamic(
   }
 );
 
-const SYNC_CHANNEL_NAME = "briefready_sync_v1";
+const SYNC_CHANNEL_NAME = "clariwise_sync_v1";
 
 export default function HomePage() {
   const [inputText, setInputText] = useState(DEMO_PRESETS[0].message);
@@ -337,7 +337,7 @@ export default function HomePage() {
           <div className="flex h-11 items-center justify-between gap-2 md:h-14">
             <div className="flex min-w-0 items-baseline gap-3">
               <h1 translate="no" className="font-serif text-xl font-semibold tracking-tight text-[#14191F]">
-                BriefReady
+                ClariWise
               </h1>
               <span className="hidden text-xs text-[#55606E] lg:inline">
                 What did the client actually ask for?
@@ -612,7 +612,7 @@ export default function HomePage() {
             <div className="mt-8 border-t border-[#ECEFE9] pt-5 text-xs leading-relaxed text-[#55606E]">
               <h3 className="font-semibold text-[#14191F]">Honest limits</h3>
               <p className="mt-1">
-                BriefReady cannot verify unspoken client intent or guarantee effort estimates. It surfaces uncertainty, conflicts, and cost impact while keeping final decisions under your control.
+                ClariWise cannot verify unspoken client intent or guarantee effort estimates. It surfaces uncertainty, conflicts, and cost impact while keeping final decisions under your control.
               </p>
             </div>
           </aside>
@@ -652,7 +652,7 @@ export default function HomePage() {
       <footer className="border-t border-[#DCE0DB] bg-[#F5F6F4]">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2 px-4 py-4 text-xs text-[#55606E] sm:px-6">
           <span>
-            <span translate="no">BriefReady</span> — CodeOfDuty Hackathon (Mohamed-529)
+            <span translate="no">ClariWise</span> — CodeOfDuty Hackathon (Mohamed-529)
           </span>
           <span>Local IndexedDB storage, server-side API keys, zero message logging</span>
         </div>

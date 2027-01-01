@@ -3,7 +3,7 @@ import AxeBuilder from "@axe-core/playwright";
 
 const ALL_WIDTHS = [320, 360, 375, 390, 412, 430, 768, 1024, 1280, 1440, 1920];
 
-test.describe("BriefReady Production Readiness E2E & Accessibility", () => {
+test.describe("ClariWise Production Readiness E2E & Accessibility", () => {
   test("Verifies all 5 accessible names, zero critical/serious axe violations, and keyboard navigation", async ({
     page,
   }) => {

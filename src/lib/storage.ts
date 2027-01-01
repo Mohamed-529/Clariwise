@@ -1,9 +1,9 @@
 import type { BriefAnalysis } from "./types";
 
-const DB_NAME = "briefready_local_v1";
+const DB_NAME = "clariwise_local_v1";
 const STORE_NAME = "briefs";
 const DB_VERSION = 1;
-const LS_FALLBACK_KEY = "briefready_fallback_v1";
+const LS_FALLBACK_KEY = "clariwise_fallback_v1";
 
 export interface StorageLoadResult {
   briefs: BriefAnalysis[];

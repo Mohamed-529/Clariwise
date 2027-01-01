@@ -224,7 +224,7 @@ export async function POST(req: NextRequest) {
       const shared = await existingPromise;
       return NextResponse.json(
         { ...shared, deduplicated: true },
-        { headers: { "X-BriefReady-Deduplicated": "1" } }
+        { headers: { "X-ClariWise-Deduplicated": "1" } }
       );
     }
 
@@ -235,7 +235,7 @@ export async function POST(req: NextRequest) {
       const result = await promise;
       return NextResponse.json(
         { ...result, deduplicated: false },
-        { headers: { "X-BriefReady-Deduplicated": "0" } }
+        { headers: { "X-ClariWise-Deduplicated": "0" } }
       );
     } finally {
       clearInFlightRequest(dedupKey);

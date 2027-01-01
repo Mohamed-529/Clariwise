@@ -1,4 +1,4 @@
-# BriefReady — Project Brief Review
+# ClariWise — Project Brief Review
 
 Evidence-verified project brief reviewer for freelancers and small teams (CodeOfDuty Hackathon — Mohamed-529).
 
