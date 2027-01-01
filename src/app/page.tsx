@@ -2,7 +2,7 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import dynamic from "next/dynamic";
-import { Eye, Lock, Trash2 } from "lucide-react";
+import { Eye, Lock, Trash2, ArrowRight, ArrowDown, MessageSquareText, Feather, LoaderCircle, FileCheck2, ChartNoAxesCombined, ArrowUp } from "lucide-react";
 import type { BriefAnalysis, FreelancerParams } from "@/lib/types";
 import { DEMO_PRESETS } from "@/lib/presets";
 import { redactForAi } from "@/lib/redact";
@@ -51,7 +51,7 @@ export default function HomePage() {
   const [brief, setBrief] = useState<BriefAnalysis>(() =>
     runDeterministicOfflineAnalysis(
       DEMO_PRESETS[0].message,
-      "Preloaded with the restaurant launch benchmark. Paste any message or select Review brief."
+      "Sample review · Restaurant launch"
     )
   );
   const [savedBriefs, setSavedBriefs] = useState<BriefAnalysis[]>([]);
@@ -139,6 +139,17 @@ export default function HomePage() {
     });
   }, []);
 
+  const openQuestions = brief.questions.filter(q => !q.answered).length;
+  const conflicts = brief.conflicts.filter(c => !c.resolved).length;
+  const draftChanged = inputText.trim() !== brief.originalText.trim();
+  const showSection = (id: string) => {
+    requestAnimationFrame(() => {
+      const target = document.getElementById(id);
+      target?.focus({ preventScroll: true });
+      target?.scrollIntoView({ block: "start" });
+    });
+  };
+
   const feasibility = useMemo(
     () => evaluateCommitmentReadiness(brief.items, brief.conflicts, params),
     [brief.items, brief.conflicts, params]
@@ -222,6 +233,7 @@ export default function HomePage() {
           clientBudget: data.analysis.statedBudgetInr,
         }));
         persistBrief(data.analysis);
+        showSection("main-workbench");
       } catch (err) {
         if (err instanceof DOMException && err.name === "AbortError") return;
         if (seq !== requestSeqRef.current) return;
@@ -236,6 +248,7 @@ export default function HomePage() {
           clientBudget: offline.statedBudgetInr,
         }));
         persistBrief(offline);
+        showSection("main-workbench");
       } finally {
         if (seq === requestSeqRef.current) {
           inFlightKeyRef.current = null;
@@ -313,7 +326,7 @@ export default function HomePage() {
     setStorageWarning(null);
     const reset = runDeterministicOfflineAnalysis(
       DEMO_PRESETS[0].message,
-      "Local history cleared. Preloaded with the restaurant launch benchmark."
+      "Local history cleared. Showing the restaurant sample."
     );
     setBrief(reset);
     setInputText(DEMO_PRESETS[0].message);
@@ -335,13 +348,12 @@ export default function HomePage() {
         <div className="mx-auto flex max-w-7xl flex-col px-4 sm:px-6 md:flex-row md:items-center md:justify-between md:gap-4">
           {/* Row 1 on mobile: Brand + compact local controls (44px) */}
           <div className="flex h-11 items-center justify-between gap-2 md:h-14">
-            <div className="flex min-w-0 items-baseline gap-3">
+            <div className="flex min-w-0 items-center gap-2">
+              <Feather className="brand-pen" aria-hidden="true" />
               <h1 translate="no" className="font-serif text-xl font-semibold tracking-tight text-[#14191F]">
                 ClariWise
               </h1>
-              <span className="hidden text-xs text-[#55606E] lg:inline">
-                What did the client actually ask for?
-              </span>
+
             </div>
 
             <div className="flex items-center gap-2 text-xs md:hidden">
@@ -396,14 +408,14 @@ export default function HomePage() {
               id="tab-review"
               aria-selected={activeView === "review"}
               aria-controls="panel-workbench"
-              onClick={() => switchView("review")}
+              onClick={() => { switchView("review"); showSection("main-workbench"); }}
               className={`min-h-11 border-b-2 px-1 py-2 font-medium transition-colors ${
                 activeView === "review"
                   ? "border-[#0B6B5F] text-[#14191F]"
                   : "border-transparent text-[#55606E] hover:text-[#14191F]"
               }`}
             >
-              Brief review
+              <FileCheck2 size={16} aria-hidden="true" />Brief review
             </button>
             <button
               type="button"
@@ -411,14 +423,14 @@ export default function HomePage() {
               id="tab-changes"
               aria-selected={activeView === "changes"}
               aria-controls="panel-workbench"
-              onClick={() => switchView("changes")}
+              onClick={() => { switchView("changes"); showSection("main-workbench"); }}
               className={`min-h-11 border-b-2 px-1 py-2 font-medium transition-colors ${
                 activeView === "changes"
                   ? "border-[#0B6B5F] text-[#14191F]"
                   : "border-transparent text-[#55606E] hover:text-[#14191F]"
               }`}
             >
-              Feasibility &amp; changes
+              <ChartNoAxesCombined size={16} aria-hidden="true" />Feasibility &amp; changes
             </button>
           </div>
 
@@ -474,17 +486,78 @@ export default function HomePage() {
         </div>
       ) : null}
 
-      {/* Exhibit Input Band */}
-      <section aria-label="Client message input" className="border-b border-[#DCE0DB] bg-[#F5F6F4]">
-        <div className="mx-auto max-w-7xl px-4 py-5 sm:px-6">
-          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-2 text-xs">
-              <span className="font-medium text-[#55606E]">Sample briefs:</span>
+      <section aria-label="Client message input" className="intake" id="intake">
+        <div className="desk">
+          <div className="pitch">
+            <h2>From client chat <br />to a <span>clear brief.
+              <svg viewBox="0 0 240 16" aria-hidden="true"><path d="M3 12 Q85 -1 233 6 Q125 4 64 14" /></svg>
+            </span></h2>
+            <p>Check what’s agreed, spot missing details and get the right questions to ask before you quote.</p>
+          </div>
+          <form className="composer" noValidate onSubmit={e => { e.preventDefault(); handleAnalyze(); }}>
+            <div className="composer-title">
+              <label htmlFor="client-message-input"><MessageSquareText size={17} aria-hidden="true" />Client project request</label>
+              <button type="button" disabled={loading || !inputText} onClick={() => {
+                setInputText(""); setActivePresetId(null); setInputError(null); textareaRef.current?.focus();
+              }}>Clear text</button>
+            </div>
+            <textarea ref={textareaRef} id="client-message-input" name="clientMessage" autoComplete="off"
+              value={inputText} rows={3} readOnly={loading}
+              onChange={e => { setActivePresetId(null); setInputText(e.target.value); setInputError(null); }}
+              placeholder="Paste a client’s chat message, email or draft here…"
+              aria-invalid={inputError !== null} aria-describedby={inputError ? "client-message-error" : undefined} />
+            <div className="tools">
+              <label className="inline-flex min-h-11 items-center gap-2 px-1 font-medium text-[#14191F]">
+                <input
+                  type="checkbox"
+                  name="useAi"
+                  checked={useAi}
+                  onChange={(e) => setUseAi(e.target.checked)}
+                  className="h-4 w-4 accent-[#0B6B5F]"
+                />
+                Gemini assist
+              </label>
+              <button
+                type="button"
+                aria-expanded={showRedactionPreview}
+                onClick={() => setShowRedactionPreview((v) => !v)}
+                className="inline-flex min-h-11 items-center gap-1.5 rounded-md px-2.5 py-2 hover:bg-white hover:text-[#14191F]"
+              >
+                <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                Preview redactions ({redaction.redactionsCount})
+              </button>
+
+              <button type="submit" disabled={loading}>
+                {loading ? <>Reviewing… <LoaderCircle className="animate-spin" aria-hidden="true" size={17}/></> :
+                  <>Review brief <ArrowRight size={17} aria-hidden="true"/></>}
+              </button>
+            </div>
+          {inputError ? (
+            <p
+              id="client-message-error"
+              role="alert"
+              className="mt-2 text-xs font-medium text-[#B42334]"
+            >
+              {inputError}
+            </p>
+          ) : null}
+
+          {showRedactionPreview ? (
+            <div className="mt-3 max-h-36 overflow-y-auto border-l-2 border-[#55606E] bg-white px-3.5 py-2.5 text-xs leading-relaxed text-[#374151]">
+              <span className="font-semibold text-[#14191F]">Text sent to optional AI:</span>{" "}
+              {redaction.redactedText}
+            </div>
+          ) : null}
+
+
+          </form>
+          <div className="examples">
+            <span>Try a sample</span>
               {DEMO_PRESETS.map((preset) => {
                 const selected = activePresetId === preset.id;
                 return (
                   <button
-                    key={preset.id}
+                    key={preset.id} disabled={loading}
                     type="button"
                     aria-pressed={selected}
                     onClick={() => {
@@ -503,100 +576,31 @@ export default function HomePage() {
                   </button>
                 );
               })}
-            </div>
 
-            <div className="flex flex-wrap items-center gap-3 text-xs text-[#55606E]">
-              <label className="inline-flex min-h-11 items-center gap-2 px-1 font-medium text-[#14191F]">
-                <input
-                  type="checkbox"
-                  name="useAi"
-                  checked={useAi}
-                  onChange={(e) => setUseAi(e.target.checked)}
-                  className="h-4 w-4 accent-[#0B6B5F]"
-                />
-                Optional Gemini assist
-              </label>
-              <button
-                type="button"
-                aria-expanded={showRedactionPreview}
-                onClick={() => setShowRedactionPreview((v) => !v)}
-                className="inline-flex min-h-11 items-center gap-1.5 rounded-md px-2.5 py-2 hover:bg-white hover:text-[#14191F]"
-              >
-                <Eye className="h-3.5 w-3.5" aria-hidden="true" />
-                Redaction preview ({redaction.redactionsCount})
-              </button>
-            </div>
           </div>
-
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              handleAnalyze();
-            }}
-            className="flex flex-col gap-3 sm:flex-row sm:items-end"
-            noValidate
-          >
-            <div className="min-w-0 flex-1">
-              <label htmlFor="client-message-input" className="mb-1.5 block text-xs font-medium text-[#14191F]">
-                Client project request
-              </label>
-              <textarea
-                ref={textareaRef}
-                id="client-message-input"
-                name="clientMessage"
-                autoComplete="off"
-                value={inputText}
-                onChange={(e) => {
-                  setActivePresetId(null);
-                  setInputText(e.target.value);
-                  if (inputError) setInputError(null);
-                }}
-                rows={2}
-                placeholder="Paste one raw client message from chat, email, or an AI-expanded draft…"
-                aria-invalid={inputError !== null}
-                aria-describedby={inputError ? "client-message-error" : undefined}
-                className="w-full rounded-md border border-[#DCE0DB] bg-white p-3 text-sm leading-relaxed text-[#14191F] focus:border-[#0B6B5F]"
-              />
-            </div>
-            <button
-              type="submit"
-              disabled={loading}
-              className="min-h-11 rounded-md bg-[#0B6B5F] px-6 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[#08544B] disabled:cursor-not-allowed disabled:opacity-55 sm:w-40"
-            >
-              {loading ? "Reviewing…" : "Review brief"}
-            </button>
-          </form>
-
-          {inputError ? (
-            <p
-              id="client-message-error"
-              role="alert"
-              className="mt-2 text-xs font-medium text-[#B42334]"
-            >
-              {inputError}
-            </p>
-          ) : null}
-
-          {showRedactionPreview ? (
-            <div className="mt-3 max-h-36 overflow-y-auto border-l-2 border-[#55606E] bg-white px-3.5 py-2.5 text-xs leading-relaxed text-[#374151]">
-              <span className="font-semibold text-[#14191F]">Text sent to optional AI:</span>{" "}
-              {redaction.redactedText}
-            </div>
-          ) : null}
-
-          {brief.aiNotice ? (
-            <p role="status" aria-live="polite" className="mt-2 text-xs text-[#55606E]">
-              {brief.aiNotice}
-            </p>
-          ) : null}
         </div>
       </section>
 
       {/* Unified Two-Column Proofreader's Workbench Sheet */}
       <main
-        id="main-workbench"
+        id="main-workbench" tabIndex={-1}
         className="mx-auto w-full max-w-7xl flex-1 bg-white shadow-[0_1px_0_#DCE0DB] lg:border-x lg:border-[#DCE0DB]"
       >
+        <div className="guide">
+          <div>
+            <h2>{activeView === "changes" ? "Check the commitment" :
+              conflicts ? "Resolve conflicting instructions" : openQuestions ? "Clarify the open questions" : "Review the scope"}</h2>
+            <p role="status">{draftChanged ? "Showing the previous review. Select Review brief to update it." : brief.aiNotice}</p>
+          </div>
+          <nav aria-label="Jump to section">
+            {activeView === "review" ? <>
+              <a href="#ledger">Requirements <b>{brief.items.length}</b></a>
+              <a href="#questions">Open questions <b>{openQuestions}</b></a>
+              <a href="#reply">Reply &amp; lock <ArrowDown size={14} aria-hidden="true"/></a>
+            </> : <a href="#changes">Compare changes <ArrowDown size={14} aria-hidden="true"/></a>}
+            <button type="button" onClick={() => showSection("client-message-input")}><ArrowUp size={14} aria-hidden="true"/> Edit request</button>
+          </nav>
+        </div>
         <div className="grid lg:grid-cols-12">
           {/* Left Exhibit Column (Sticky cleanly below header) */}
           <aside className="min-w-0 border-b border-[#DCE0DB] p-5 sm:p-6 lg:sticky lg:top-20 lg:col-span-5 lg:self-start lg:border-b-0 lg:border-r lg:p-8">
@@ -610,9 +614,9 @@ export default function HomePage() {
             />
 
             <div className="mt-8 border-t border-[#ECEFE9] pt-5 text-xs leading-relaxed text-[#55606E]">
-              <h3 className="font-semibold text-[#14191F]">Honest limits</h3>
+              <h3 className="font-semibold text-[#14191F]">Before you commit</h3>
               <p className="mt-1">
-                ClariWise cannot verify unspoken client intent or guarantee effort estimates. It surfaces uncertainty, conflicts, and cost impact while keeping final decisions under your control.
+                Confirm unclear details with your client. Check effort estimates yourself before agreeing to a price or deadline.
               </p>
             </div>
           </aside>

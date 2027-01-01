@@ -284,7 +284,7 @@ export function ScopeChangesView({
       </section>
 
       {/* Section 2: Scope Change Comparison */}
-      <section className="pt-8">
+      <section id="changes" tabIndex={-1} className="pt-8">
         <div className="flex flex-wrap items-baseline justify-between gap-2">
           <div>
             <h2 className="font-serif text-2xl font-medium text-[#14191F]">

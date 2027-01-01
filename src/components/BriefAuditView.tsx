@@ -326,7 +326,7 @@ export function BriefAuditView({
       ) : null}
 
       {/* Requirements Sign-Off Ledger */}
-      <section className="py-6">
+      <section id="ledger" tabIndex={-1} className="py-6">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
           <h3 className="font-serif text-lg font-medium text-[#14191F]">
             Requirements ledger
@@ -470,7 +470,7 @@ export function BriefAuditView({
       </section>
 
       {/* Prioritised Questions */}
-      <section className="py-6">
+      <section id="questions" tabIndex={-1} className="py-6">
         <div className="mb-3 flex items-baseline justify-between gap-2">
           <h3 className="font-serif text-lg font-medium text-[#14191F]">
             Questions in decision order
@@ -510,7 +510,7 @@ export function BriefAuditView({
       </section>
 
       {/* Reply Log & Local Baseline Lock (Aligned CTAs) */}
-      <section className="grid gap-8 pt-6 md:grid-cols-2">
+      <section id="reply" tabIndex={-1} className="grid gap-8 pt-6 md:grid-cols-2">
         <div className="flex flex-col justify-between">
           <div>
             <h3 className="font-serif text-lg font-medium text-[#14191F]">Client reply review</h3>
