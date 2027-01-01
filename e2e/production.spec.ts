@@ -81,7 +81,11 @@ test.describe("ClariWise Production Readiness E2E & Accessibility", () => {
     await expect(page.locator("blockquote").getByText(/appointment inquiry form/i)).toBeVisible();
 
     await page.getByLabel("Client reply text").fill("Approved clinic pages and inquiry form.");
-    await page.getByRole("button", { name: "Save reply" }).click();
+    await page.getByRole("button", { name: "Reconcile reply" }).click();
+    const applyBtn = page.getByRole("button", { name: /Apply \d+ update/i });
+    if (await applyBtn.isVisible()) {
+      await applyBtn.click();
+    }
 
     await page.getByLabel("Client approval wording").fill("Approved for ₹25,000.");
     await page.getByRole("button", { name: /Lock version 1/i }).click();
@@ -90,7 +94,7 @@ test.describe("ClariWise Production Readiness E2E & Accessibility", () => {
     // Reload page -> verify restoration
     await page.reload();
     await expect(page.getByText(/Version 1 locked/i)).toBeVisible();
-    await expect(page.getByText("Approved clinic pages and inquiry form.")).toBeVisible();
+    await expect(page.getByText("Approved clinic pages and inquiry form.").first()).toBeVisible();
 
     // Back/Forward preserves active brief
     await page.getByRole("tab", { name: "Feasibility & changes" }).click();

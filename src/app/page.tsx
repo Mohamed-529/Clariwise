@@ -8,6 +8,7 @@ import { DEMO_PRESETS } from "@/lib/presets";
 import { redactForAi } from "@/lib/redact";
 import { runDeterministicOfflineAnalysis } from "@/lib/deterministic";
 import { evaluateCommitmentReadiness } from "@/lib/commitment";
+import { canLockVersion1 } from "@/lib/eligibility";
 import {
   computeFingerprint,
   deleteAllLocalBriefs,
@@ -212,6 +213,14 @@ export default function HomePage() {
           }),
         });
         if (seq !== requestSeqRef.current || controller.signal.aborted) return;
+        if (res.status === 400) {
+          const errBody = (await res.json().catch(() => ({}))) as { error?: string };
+          setInputError(
+            errBody.error || "Message must be between 5 and 15,000 characters."
+          );
+          textareaRef.current?.focus();
+          return;
+        }
         if (res.status === 429) {
           const errBody = (await res.json().catch(() => ({}))) as { error?: string };
           setInputError(errBody.error || "Too many requests. Wait briefly and try again.");
@@ -219,6 +228,7 @@ export default function HomePage() {
         }
         if (res.status === 413) {
           setInputError("Message exceeds the 32 KB server limit. Shorten the pasted text.");
+          textareaRef.current?.focus();
           return;
         }
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -263,6 +273,11 @@ export default function HomePage() {
     (updated: BriefAnalysis) => {
       const stamped: BriefAnalysis = { ...updated, createdAt: new Date().toISOString() };
       setBrief(stamped);
+      setParams((p) => ({
+        ...p,
+        clientBudget: updated.statedBudgetInr ?? p.clientBudget,
+        availableDays: updated.statedWorkingDays ?? p.availableDays,
+      }));
       persistBrief(stamped);
     },
     [persistBrief]
@@ -270,7 +285,9 @@ export default function HomePage() {
 
   const handleLockVersion1 = useCallback(
     async (clientApprovalQuote: string) => {
-      const confirmedItems = brief.items.filter((i) => i.status === "confirmed" && i.humanApproved);
+      const gate = canLockVersion1(brief.items, brief.conflicts);
+      if (!gate.allowed) return;
+      const confirmedItems = gate.eligibleItems;
       const exclusions = brief.items.filter((i) => i.status === "excluded");
       const payload = JSON.stringify({
         confirmed: confirmedItems.map((i) => i.title),

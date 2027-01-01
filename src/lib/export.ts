@@ -1,5 +1,6 @@
 import type { BriefAnalysis, FeasibilityResult, ScopeDeltaItem } from "./types";
 import { calculateDeltaImpact } from "./commitment";
+import { isCommitmentEligible } from "./eligibility";
 
 export function formatEditableBrief(brief: BriefAnalysis): string {
   const confirmed = brief.items.filter((i) => i.status === "confirmed");
@@ -26,7 +27,7 @@ export function formatEditableBrief(brief: BriefAnalysis): string {
     "## Missing (To Be Confirmed)",
     ...(missing.length ? missing.map((i) => `- ${i.title}: ${i.detail}`) : ["- None."]),
     "",
-    "## Explicitly Excluded from Launch Scope",
+    "## Explicitly Excluded from Current Scope",
     ...(excluded.length
       ? excluded.map((i) => `- ${i.title}: ${i.detail}${i.sourceQuote ? ` [Source: "${i.sourceQuote}"]` : ""}`)
       : ["- None stated."]),
@@ -44,20 +45,30 @@ export function formatEditableBrief(brief: BriefAnalysis): string {
 }
 
 export function formatConfirmedChecklist(brief: BriefAnalysis): string {
-  const approved = brief.items.filter((i) => i.status === "confirmed" && i.humanApproved);
+  // Centralized eligibility check: conflicting or unapproved items NEVER leak into checklist
+  const approved = brief.items.filter((i) => isCommitmentEligible(i, brief.conflicts));
   const excluded = brief.items.filter((i) => i.status === "excluded");
+  const unresolvedConflicts = brief.conflicts.filter((c) => !c.resolved);
 
   const lines: string[] = [
     `CONFIRMED DELIVERABLES CHECKLIST — ${brief.projectTitle}`,
-    "(Only source-verified, client-committed, human-approved items)",
+    "(Only source-verified, client-committed, conflict-free, human-approved items)",
     "",
     ...(approved.length
       ? approved.map(
           (i) =>
             `[ ] ${i.title} (${i.owner}) — ${i.detail}${i.sourceQuote ? ` | Proof: "${i.sourceQuote}"` : ""}`
         )
-      : ["[ ] No items approved for delivery yet."]),
+      : ["[ ] No items eligible for confirmed delivery yet."]),
   ];
+
+  if (unresolvedConflicts.length > 0) {
+    lines.push(
+      "",
+      "BLOCKED BY UNRESOLVED CONFLICTS:",
+      ...unresolvedConflicts.map((c) => `- ${c.title}: "${c.quoteA}" vs "${c.quoteB}"`)
+    );
+  }
 
   if (excluded.length > 0) {
     lines.push(
@@ -99,16 +110,59 @@ export function formatClientQuestionsMessage(
   return lines.join("\n");
 }
 
+function formatListNaturally(items: string[]): string {
+  if (items.length === 0) return "the requested change";
+  if (items.length === 1) return items[0];
+  if (items.length === 2) return `${items[0]} and ${items[1]}`;
+  return `${items.slice(0, -1).join(", ")}, and ${items[items.length - 1]}`;
+}
+
 export function formatChangeOrderReply(
   deltas: ScopeDeltaItem[],
   hourlyRate: number | null
 ): string {
-  const impact = calculateDeltaImpact(deltas, hourlyRate);
-  const names = deltas.map((d) => d.title).join(" and ");
+  const actionable = deltas.filter(
+    (d) =>
+      d.kind === "new_scope" ||
+      d.kind === "approved_change" ||
+      d.kind === "proposed_change" ||
+      d.kind === "modified_scope"
+  );
+  const constraints = deltas.filter((d) => d.kind === "unchanged_constraint");
 
-  if (impact.allEstimated && impact.minCost !== null && impact.maxCost !== null && hourlyRate) {
-    return `Thanks for sharing! ${names} ${deltas.length > 1 ? "are" : "is"} outside our locked v1 scope and add ${impact.minHours}–${impact.maxHours} hours (₹${impact.minCost.toLocaleString("en-IN")}–₹${impact.maxCost.toLocaleString("en-IN")} at ₹${hourlyRate}/hour). Shall I quote ${deltas.length > 1 ? "them" : "it"} separately or leave ${deltas.length > 1 ? "them" : "it"} for a later release while we finish v1?`;
+  if (actionable.length === 0) {
+    return "Thanks for the update. No new scope additions were confirmed, so our locked v1 baseline remains unchanged.";
   }
 
-  return `Thanks for sharing! ${names} ${deltas.length > 1 ? "are" : "is"} outside our locked v1 scope. I will estimate the extra effort once we confirm the details—would you like to quote ${deltas.length > 1 ? "them" : "it"} separately or schedule ${deltas.length > 1 ? "them" : "it"} for Phase 2 while keeping our v1 baseline unchanged?`;
+  const impact = calculateDeltaImpact(deltas, hourlyRate);
+  const names = formatListNaturally(actionable.map((d) => d.title));
+  const plural = actionable.length > 1;
+  const pronoun = plural ? "them" : "it";
+  const verb = plural ? "are" : "is";
+  const addVerb = plural ? "add" : "adds";
+
+  const constraintNote =
+    constraints.length > 0
+      ? ` Please also confirm whether the timeline can adjust if needed, since you noted "${constraints[0].title}".`
+      : "";
+
+  if (impact.approvedUnitTotal !== null) {
+    const sym = impact.unitCurrency === "USD" ? "$" : impact.unitCurrency === "EUR" ? "€" : impact.unitCurrency === "GBP" ? "£" : "₹";
+    return `Thanks for confirming! ${names} ${verb} recorded outside our locked v1 scope at an approved additional cost of ${sym}${impact.approvedUnitTotal.toLocaleString("en-IN")}.${constraintNote} I will preserve the v1 baseline separately.`;
+  }
+
+  if (impact.potentialUnitTotal !== null) {
+    const sym = impact.unitCurrency === "USD" ? "$" : impact.unitCurrency === "EUR" ? "€" : impact.unitCurrency === "GBP" ? "£" : "₹";
+    return `Thanks for sharing! ${names} ${verb} outside our locked v1 scope with a potential impact (not approved) of ${sym}${impact.potentialUnitTotal.toLocaleString("en-IN")}.${constraintNote} Please confirm if you want to approve this add-on separately.`;
+  }
+
+  if (impact.allEstimated && impact.minCost !== null && impact.maxCost !== null && hourlyRate) {
+    return `Thanks for sharing! ${names} ${verb} outside our locked v1 scope and ${addVerb} ${impact.minHours}–${impact.maxHours} hours (₹${impact.minCost.toLocaleString("en-IN")}–₹${impact.maxCost.toLocaleString("en-IN")} at ₹${hourlyRate}/hour).${constraintNote} Shall I quote ${pronoun} separately or schedule ${pronoun} for a later stage while we finish v1?`;
+  }
+
+  if (impact.clientApprovedTotalInr !== null) {
+    return `Thanks for confirming! I have noted ${names} outside our locked v1 scope with your stated additional budget of ₹${impact.clientApprovedTotalInr.toLocaleString("en-IN")}.${constraintNote} I will confirm effort and timeline impact before updating the baseline.`;
+  }
+
+  return `Thanks for sharing! ${names} ${verb} outside our locked v1 scope.${constraintNote} I will estimate the additional effort once you confirm we should proceed—would you like a separate add-on quote or to defer ${pronoun} to a later stage while keeping v1 unchanged?`;
 }

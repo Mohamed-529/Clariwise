@@ -5,24 +5,24 @@ import type {
   FreelancerParams,
   ScopeDeltaItem,
 } from "./types";
+import { isCommitmentEligible } from "./eligibility";
+import { extractContextualScopeChanges } from "./scope-change";
+
+export const MAX_ITEM_HOURS = 10_000;
+export const MAX_HOURLY_RATE = 10_000_000;
 
 /**
  * 100% Deterministic Commitment Readiness Engine.
- * NEVER invents hours or prices when freelancer inputs are blank.
- *
- * Rules (matching Round 1 PDF Page 5):
- * 1. Unresolved critical conflict OR unresolved critical dependency -> Blocked
- * 2. Missing freelancer hourly rate OR missing item estimates -> Caution (no invented cost!)
- * 3. Min hours > available hours OR min cost > client budget -> Renegotiate
- * 4. Max hours > available hours OR max cost > client budget (range crosses limit) -> Caution
- * 5. Full range fits within time & budget -> Ready
+ * Uses centralized isCommitmentEligible() so unresolved conflicting or unapproved
+ * items NEVER enter effort/cost calculations.
+ * Enforces numeric bounds and NEVER invents hours or prices when blank.
  */
 export function evaluateCommitmentReadiness(
   items: BriefItem[],
   conflicts: ConflictItem[],
   params: FreelancerParams
 ): FeasibilityResult {
-  const activeItems = items.filter((i) => i.status === "confirmed" && i.humanApproved);
+  const activeItems = items.filter((i) => isCommitmentEligible(i, conflicts));
   const reasons: string[] = [];
   const negotiationOptions: FeasibilityResult["negotiationOptions"] = [];
 
@@ -31,14 +31,25 @@ export function evaluateCommitmentReadiness(
     (i) => i.category === "dependency" && i.status !== "confirmed" && i.status !== "excluded"
   );
 
-  // Sum ONLY freelancer-entered estimates (0 is valid e.g. for client-owned items; null = blank)
+  // Sum ONLY freelancer-entered estimates within safe bounds
   let estimatedCount = 0;
   let invalidRangeCount = 0;
+  let outOfBoundsCount = 0;
   let totalMin = 0;
   let totalMax = 0;
+
   for (const item of activeItems) {
-    if (item.minHours !== null && item.maxHours !== null && item.minHours >= 0 && item.maxHours >= 0) {
-      if (item.minHours > item.maxHours) {
+    if (item.minHours !== null && item.maxHours !== null) {
+      if (
+        !Number.isFinite(item.minHours) ||
+        !Number.isFinite(item.maxHours) ||
+        item.minHours < 0 ||
+        item.maxHours < 0 ||
+        item.minHours > MAX_ITEM_HOURS ||
+        item.maxHours > MAX_ITEM_HOURS
+      ) {
+        outOfBoundsCount += 1;
+      } else if (item.minHours > item.maxHours) {
         invalidRangeCount += 1;
       } else {
         estimatedCount += 1;
@@ -48,20 +59,28 @@ export function evaluateCommitmentReadiness(
     }
   }
 
-  const hasAllEstimates = activeItems.length > 0 && estimatedCount === activeItems.length && invalidRangeCount === 0;
-  const hasAnyEstimate = estimatedCount > 0 && invalidRangeCount === 0;
+  const rateOutOfBounds =
+    params.hourlyRate !== null &&
+    (!Number.isFinite(params.hourlyRate) || params.hourlyRate < 0 || params.hourlyRate > MAX_HOURLY_RATE);
+
+  const hasAllEstimates =
+    activeItems.length > 0 &&
+    estimatedCount === activeItems.length &&
+    invalidRangeCount === 0 &&
+    outOfBoundsCount === 0;
+  const hasAnyEstimate = estimatedCount > 0 && invalidRangeCount === 0 && outOfBoundsCount === 0;
   const availableHours =
-    params.availableDays !== null && params.hoursPerDay > 0
+    params.availableDays !== null && params.hoursPerDay > 0 && params.availableDays <= 3650
       ? params.availableDays * params.hoursPerDay
       : null;
 
   const minCost =
-    hasAnyEstimate && params.hourlyRate !== null && params.hourlyRate > 0
-      ? totalMin * params.hourlyRate
+    hasAnyEstimate && !rateOutOfBounds && params.hourlyRate !== null && params.hourlyRate > 0
+      ? Math.round(totalMin * params.hourlyRate)
       : null;
   const maxCost =
-    hasAnyEstimate && params.hourlyRate !== null && params.hourlyRate > 0
-      ? totalMax * params.hourlyRate
+    hasAnyEstimate && !rateOutOfBounds && params.hourlyRate !== null && params.hourlyRate > 0
+      ? Math.round(totalMax * params.hourlyRate)
       : null;
 
   // Gate 1: Blocked
@@ -90,20 +109,35 @@ export function evaluateCommitmentReadiness(
     };
   }
 
-  // Gate 2: Invalid range (Min > Max) or blank estimates -> NEVER invent cost (FP05)
-  if (invalidRangeCount > 0 || !hasAllEstimates || params.hourlyRate === null || params.hourlyRate <= 0) {
+  // Gate 2: Invalid bounds/ranges or blank estimates -> NEVER invent cost
+  if (
+    outOfBoundsCount > 0 ||
+    rateOutOfBounds ||
+    invalidRangeCount > 0 ||
+    !hasAllEstimates ||
+    params.hourlyRate === null ||
+    params.hourlyRate <= 0
+  ) {
+    if (outOfBoundsCount > 0) {
+      reasons.push(
+        `Effort hours exceed the ${MAX_ITEM_HOURS.toLocaleString("en-IN")}h safety limit on ${outOfBoundsCount} item(s). Enter a realistic estimate.`
+      );
+    }
+    if (rateOutOfBounds) {
+      reasons.push(`Hourly rate must be between 0 and ₹${MAX_HOURLY_RATE.toLocaleString("en-IN")}.`);
+    }
     if (invalidRangeCount > 0) {
       reasons.push(
         `Minimum hours exceed maximum hours on ${invalidRangeCount} item(s). Fix the hour range to calculate feasibility.`
       );
-    } else if (activeItems.length === 0) {
+    } else if (outOfBoundsCount === 0 && activeItems.length === 0) {
       reasons.push("No confirmed & approved deliverables yet.");
-    } else if (!hasAllEstimates) {
+    } else if (outOfBoundsCount === 0 && !hasAllEstimates) {
       reasons.push(
         `Effort estimates missing for ${activeItems.length - estimatedCount} of ${activeItems.length} confirmed item(s). Price left open.`
       );
     }
-    if (params.hourlyRate === null || params.hourlyRate <= 0) {
+    if (!rateOutOfBounds && (params.hourlyRate === null || params.hourlyRate <= 0)) {
       reasons.push("Enter your hourly rate to calculate cost feasibility.");
     }
     return {
@@ -112,8 +146,8 @@ export function evaluateCommitmentReadiness(
       totalMinHours: hasAnyEstimate ? totalMin : null,
       totalMaxHours: hasAnyEstimate ? totalMax : null,
       availableHours,
-      minCost,
-      maxCost,
+      minCost: outOfBoundsCount > 0 || rateOutOfBounds ? null : minCost,
+      maxCost: outOfBoundsCount > 0 || rateOutOfBounds ? null : maxCost,
       estimatedItemsCount: estimatedCount,
       totalActiveItemsCount: activeItems.length,
       negotiationOptions: [],
@@ -142,16 +176,16 @@ export function evaluateCommitmentReadiness(
 
     negotiationOptions.push(
       {
-        label: "Option 1 — Reduce launch scope",
-        summary: `Fit inside ${params.availableDays ?? "current"} working days${params.clientBudget ? ` / ₹${params.clientBudget.toLocaleString("en-IN")}` : ""} by deferring secondary features to Phase 2.`,
+        label: "Option 1 — Reduce initial scope",
+        summary: `Fit inside ${params.availableDays ?? "current"} working days${params.clientBudget ? ` / ₹${params.clientBudget.toLocaleString("en-IN")}` : ""} by deferring secondary deliverables to a later phase.`,
       },
       {
         label: "Option 2 — Adjust timeline & budget",
         summary: `Keep full scope with ${neededDaysMin}–${neededDaysMax} working days and ₹${minCost?.toLocaleString("en-IN")}–₹${maxCost?.toLocaleString("en-IN")} at ₹${params.hourlyRate}/hr.`,
       },
       {
-        label: "Option 3 — Phased release",
-        summary: `Ship core v1 inside the initial budget/window, then quote remaining modules separately after launch.`,
+        label: "Option 3 — Phased delivery",
+        summary: `Deliver core v1 inside the initial budget/window, then quote remaining deliverables separately in the next stage.`,
       }
     );
 
@@ -224,59 +258,71 @@ export function extractScopeDeltaCandidates(
   followUpMessage: string,
   lockedConfirmedTitles: string[]
 ): ScopeDeltaItem[] {
-  const normalizedLocked = lockedConfirmedTitles.map((t) => t.toLowerCase());
-  const cleaned = followUpMessage
-    .replace(/^(?:hey|hi|bro|quick question|small change)[,!.\s]*/gi, "")
-    .replace(/^(?:small change|quick update|one more thing)[,!.\s]*/gi, "")
-    .replace(/^(?:can we (?:also )?add|could we (?:also )?add|please add|also add|add)\s+/i, "")
-    .trim();
-  const parts = cleaned
-    .split(/(?:\band\b|,|\+|;|\n)+/i)
-    .map((p) => p.replace(/^(?:also add|add|include)\s+/i, "").trim())
-    .map((p) => p.replace(/\s*(?:before launch|as well|too|please)[?.!]*$/i, "").trim())
-    .filter((p) => p.length >= 3);
-
-  const unique: ScopeDeltaItem[] = [];
-  parts.forEach((part, idx) => {
-    const lower = part.toLowerCase();
-    const alreadyInV1 = normalizedLocked.some((t) => t.includes(lower) || lower.includes(t));
-    if (alreadyInV1) return;
-    if (unique.some((u) => u.title.toLowerCase() === lower)) return;
-    unique.push({
-      id: `delta-${idx + 1}`,
-      title: part.charAt(0).toUpperCase() + part.slice(1),
-      sourceQuote: part,
-      minHours: null,
-      maxHours: null,
-      accepted: false,
-    });
-  });
-
-  if (unique.length === 0 && followUpMessage.trim().length > 0) {
-    unique.push({
-      id: "delta-1",
-      title: followUpMessage.trim().slice(0, 80),
-      sourceQuote: followUpMessage.trim(),
-      minHours: null,
-      maxHours: null,
-      accepted: false,
-    });
-  }
-
-  return unique;
+  return extractContextualScopeChanges(followUpMessage, lockedConfirmedTitles);
 }
 
 export function calculateDeltaImpact(deltas: ScopeDeltaItem[], hourlyRate: number | null) {
+  // Only price actionable scope additions/modifications (exclude unchanged constraints & rejected changes)
+  const actionable = deltas.filter(
+    (d) =>
+      d.kind === "new_scope" ||
+      d.kind === "approved_change" ||
+      d.kind === "proposed_change" ||
+      d.kind === "modified_scope"
+  );
+
   let minHours = 0;
   let maxHours = 0;
-  let allEstimated = deltas.length > 0;
+  let hourlyActionableCount = 0;
+  let allHourlyEstimated = true;
   let hasInvalidRange = false;
+  let clientApprovedTotalInr = 0;
+  let approvedUnitTotal = 0;
+  let potentialUnitTotal = 0;
+  const seenCurrencies = new Set<string>();
 
-  for (const d of deltas) {
-    if (d.minHours === null || d.maxHours === null || d.minHours < 0 || d.maxHours < 0) {
-      allEstimated = false;
+  for (const d of actionable) {
+    const unitDerived =
+      d.unitQuantity != null && d.unitPrice != null
+        ? Math.round(d.unitQuantity * d.unitPrice * 100) / 100
+        : null;
+
+    if (unitDerived !== null) {
+      if (d.currency) seenCurrencies.add(d.currency);
+      if (d.approvalState === "approved") {
+        approvedUnitTotal = Math.round((approvedUnitTotal + unitDerived) * 100) / 100;
+      } else {
+        potentialUnitTotal = Math.round((potentialUnitTotal + unitDerived) * 100) / 100;
+      }
+    }
+
+    if (d.clientApprovedAdditionalInr !== null && d.approvalState === "approved") {
+      clientApprovedTotalInr = Math.round((clientApprovedTotalInr + d.clientApprovedAdditionalInr) * 100) / 100;
+    }
+
+    // Fixed/unit-priced items do not require hourly estimates
+    if (unitDerived !== null) continue;
+
+    hourlyActionableCount += 1;
+    if (
+      d.minHours === null ||
+      d.maxHours === null ||
+      !Number.isFinite(d.minHours) ||
+      !Number.isFinite(d.maxHours) ||
+      d.minHours < 0 ||
+      d.maxHours < 0 ||
+      d.minHours > MAX_ITEM_HOURS ||
+      d.maxHours > MAX_ITEM_HOURS
+    ) {
+      allHourlyEstimated = false;
+      if (
+        (d.minHours !== null && d.minHours > MAX_ITEM_HOURS) ||
+        (d.maxHours !== null && d.maxHours > MAX_ITEM_HOURS)
+      ) {
+        hasInvalidRange = true;
+      }
     } else if (d.minHours > d.maxHours) {
-      allEstimated = false;
+      allHourlyEstimated = false;
       hasInvalidRange = true;
     } else {
       minHours += d.minHours;
@@ -284,13 +330,29 @@ export function calculateDeltaImpact(deltas: ScopeDeltaItem[], hourlyRate: numbe
     }
   }
 
-  const hasPrice = allEstimated && !hasInvalidRange && hourlyRate !== null && hourlyRate > 0;
+  const allEstimated = hourlyActionableCount > 0 && allHourlyEstimated;
+  const mixedCurrencies = seenCurrencies.size > 1;
+  const unitCurrency = seenCurrencies.size === 1 ? Array.from(seenCurrencies)[0] : null;
+
+  const hasPrice =
+    allEstimated &&
+    !hasInvalidRange &&
+    hourlyRate !== null &&
+    hourlyRate > 0 &&
+    hourlyRate <= MAX_HOURLY_RATE;
+
   return {
+    actionableCount: actionable.length,
     allEstimated,
     hasInvalidRange,
+    clientApprovedTotalInr: clientApprovedTotalInr > 0 ? clientApprovedTotalInr : null,
+    approvedUnitTotal: !mixedCurrencies && approvedUnitTotal > 0 ? approvedUnitTotal : null,
+    potentialUnitTotal: !mixedCurrencies && potentialUnitTotal > 0 ? potentialUnitTotal : null,
+    unitCurrency,
+    mixedCurrencies,
     minHours: allEstimated ? minHours : null,
     maxHours: allEstimated ? maxHours : null,
-    minCost: hasPrice ? minHours * hourlyRate! : null,
-    maxCost: hasPrice ? maxHours * hourlyRate! : null,
+    minCost: hasPrice ? Math.round(minHours * hourlyRate!) : null,
+    maxCost: hasPrice ? Math.round(maxHours * hourlyRate!) : null,
   };
 }
