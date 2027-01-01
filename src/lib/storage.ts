@@ -110,27 +110,34 @@ function loadLocalStorageFallback(): StorageLoadResult {
   }
 }
 
+let writeQueue: Promise<unknown> = Promise.resolve();
+
 export async function saveBriefLocal(
   brief: BriefAnalysis
 ): Promise<{ ok: boolean; warning: string | null }> {
-  try {
-    const db = await openDb();
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(STORE_NAME, "readwrite");
-      tx.objectStore(STORE_NAME).put(brief);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
-    });
-    return { ok: true, warning: null };
-  } catch {
-    const savedFallback = saveLocalStorageFallback(brief);
-    return {
-      ok: savedFallback,
-      warning: savedFallback
-        ? "IndexedDB unavailable — saved to localStorage fallback."
-        : "Browser storage is unavailable. Copy your brief before closing this tab.",
-    };
-  }
+  const run = async (): Promise<{ ok: boolean; warning: string | null }> => {
+    try {
+      const db = await openDb();
+      await new Promise<void>((resolve, reject) => {
+        const tx = db.transaction(STORE_NAME, "readwrite");
+        tx.objectStore(STORE_NAME).put(brief);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+      });
+      return { ok: true, warning: null };
+    } catch {
+      const savedFallback = saveLocalStorageFallback(brief);
+      return {
+        ok: savedFallback,
+        warning: savedFallback
+          ? "IndexedDB unavailable — saved to localStorage fallback."
+          : "Browser storage is unavailable. Copy your brief before closing this tab.",
+      };
+    }
+  };
+  const next = writeQueue.then(run, run);
+  writeQueue = next.catch(() => {});
+  return next;
 }
 
 export async function loadAllBriefsLocalSafe(): Promise<StorageLoadResult> {

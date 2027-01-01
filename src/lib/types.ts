@@ -29,6 +29,32 @@ export const CommitmentStateSchema = z.enum([
 ]);
 export type CommitmentState = z.infer<typeof CommitmentStateSchema>;
 
+export const RequirementIntentSchema = z.enum([
+  "mandatory",
+  "optional",
+  "tentative",
+  "conditional",
+  "excluded",
+]);
+export type RequirementIntent = z.infer<typeof RequirementIntentSchema>;
+
+export const ResolutionEventSchema = z.object({
+  timestamp: z.string(),
+  action: z.string(),
+  source: z.enum(["initial", "client_reply", "manual_edit", "conflict_resolution", "guardrail"]),
+  note: z.string(),
+});
+export type ResolutionEvent = z.infer<typeof ResolutionEventSchema>;
+
+export const AuthorityLevelSchema = z.enum([
+  "authorized_decision_maker",
+  "non_authoritative_suggestion",
+  "previous_project_reference",
+  "untrusted_reference",
+  "unspecified",
+]);
+export type AuthorityLevel = z.infer<typeof AuthorityLevelSchema>;
+
 export const BriefItemSchema = z.object({
   id: z.string(),
   title: z.string(),
@@ -39,8 +65,15 @@ export const BriefItemSchema = z.object({
   sourceQuote: z.string().nullable().default(null),
   spanStart: z.number().int().nullable().default(null),
   spanEnd: z.number().int().nullable().default(null),
+  sourceVersion: z.number().int().default(1),
+  authorityLevel: AuthorityLevelSchema.default("unspecified"),
+  intent: RequirementIntentSchema.default("mandatory"),
   commitment: CommitmentStateSchema.default("unverified"),
   humanApproved: z.boolean().default(false),
+  conflictIds: z.array(z.string()).default([]),
+  dependencies: z.array(z.string()).default([]),
+  supersededBy: z.string().nullable().default(null),
+  resolutionHistory: z.array(ResolutionEventSchema).default([]),
   guardrailReason: z.string().nullable().default(null),
   smells: z.array(z.string()).default([]),
   phase: z.string().nullable().default(null),
@@ -59,6 +92,7 @@ export const ConflictItemSchema = z.object({
   quoteB: z.string(),
   spanBStart: z.number().int().nullable().default(null),
   spanBEnd: z.number().int().nullable().default(null),
+  affectedItemIds: z.array(z.string()).default([]),
   question: z.string(),
   resolved: z.boolean().default(false),
   resolutionNote: z.string().default(""),
@@ -149,6 +183,27 @@ export interface ClientReplyEntry {
   rawReply: string;
   notes: string;
   applied: boolean;
+  changesAppliedCount?: number;
+}
+
+export interface ReplyProposal {
+  id: string;
+  action:
+    | "confirm_item"
+    | "exclude_item"
+    | "add_confirmed"
+    | "add_excluded"
+    | "update_budget"
+    | "update_deadline"
+    | "resolve_conflict"
+    | "answer_question"
+    | "flag_tentative";
+  targetId: string | null;
+  label: string;
+  evidenceQuote: string;
+  newStatus?: RequirementStatus;
+  numericValue?: number;
+  accepted: boolean;
 }
 
 export interface LockedBaseline {
@@ -188,10 +243,26 @@ export interface FeasibilityResult {
   }>;
 }
 
+export type ScopeChangeKind =
+  | "new_scope"
+  | "approved_change"
+  | "proposed_change"
+  | "removed_scope"
+  | "modified_scope"
+  | "rejected_change"
+  | "unchanged_constraint"
+  | "commercial_term";
+
 export interface ScopeDeltaItem {
   id: string;
   title: string;
   sourceQuote: string;
+  kind: ScopeChangeKind;
+  approvalState: "approved" | "proposed" | "rejected" | "informational";
+  clientApprovedAdditionalInr: number | null;
+  unitQuantity?: number | null;
+  unitPrice?: number | null;
+  currency?: string;
   minHours: number | null;
   maxHours: number | null;
   accepted: boolean;

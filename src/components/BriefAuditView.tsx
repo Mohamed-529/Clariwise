@@ -8,6 +8,7 @@ import type {
   ClarificationQuestion,
   ConflictItem,
   FeasibilityResult,
+  ReplyProposal,
   RequirementStatus,
 } from "@/lib/types";
 import {
@@ -15,6 +16,8 @@ import {
   formatConfirmedChecklist,
   formatEditableBrief,
 } from "@/lib/export";
+import { canLockVersion1, evaluateItemEligibility, isCommitmentEligible } from "@/lib/eligibility";
+import { applyReplyProposals, generateReplyProposals } from "@/lib/reconcile";
 import { ScopeClarityBar } from "@/components/ScopeClarityViz";
 
 interface Props {
@@ -71,6 +74,7 @@ export function BriefAuditView({
   const [newItemTitle, setNewItemTitle] = useState("");
   const [newItemStatus, setNewItemStatus] = useState<RequirementStatus>("unclear");
   const [replyDraft, setReplyDraft] = useState("");
+  const [replyProposals, setReplyProposals] = useState<ReplyProposal[]>([]);
   const [approvalQuote, setApprovalQuote] = useState("");
   const [filterStatus, setFilterStatus] = useState<RequirementStatus | "all">("all");
 
@@ -111,9 +115,31 @@ export function BriefAuditView({
       sourceQuote: null,
       spanStart: null,
       spanEnd: null,
-      commitment: newItemStatus === "excluded" ? "excluded_by_client" : "unverified",
-      humanApproved: false,
-      guardrailReason: "Manual item — confirm with client before locking.",
+      sourceVersion: brief.clientReplyLog.length + 1,
+      intent: newItemStatus === "excluded" ? "excluded" : "mandatory",
+      commitment:
+        newItemStatus === "excluded"
+          ? "excluded_by_client"
+          : newItemStatus === "confirmed"
+            ? "client_committed"
+            : "unverified",
+      authorityLevel: "unspecified",
+      humanApproved: newItemStatus === "confirmed",
+      conflictIds: [],
+      dependencies: [],
+      supersededBy: null,
+      resolutionHistory: [
+        {
+          timestamp: new Date().toISOString(),
+          action: "Added manually",
+          source: "manual_edit",
+          note: newItemTitle.trim(),
+        },
+      ],
+      guardrailReason:
+        newItemStatus === "confirmed"
+          ? null
+          : "Manual item — confirm with client before locking.",
       smells: [],
       phase: null,
       minHours: null,
@@ -137,37 +163,68 @@ export function BriefAuditView({
     });
   };
 
-  const logClientReply = () => {
-    if (!replyDraft.trim()) return;
-    const entry = {
-      id: `reply-${Date.now()}`,
-      timestamp: new Date().toISOString(),
-      rawReply: replyDraft.trim(),
-      notes: "Saved for manual review without overwriting edits.",
-      applied: false,
-    };
-    onUpdateBrief({
-      ...brief,
-      clientReplyLog: [entry, ...brief.clientReplyLog],
-    });
-    setReplyDraft("");
+  const reviewClientReply = () => {
+    const trimmed = replyDraft.trim();
+    if (!trimmed) return;
+    const localProposals = generateReplyProposals(brief, trimmed);
+    if (localProposals.length === 0) {
+      // No structured changes detected -> still log reply honestly
+      const entry = {
+        id: `reply-${Date.now()}`,
+        timestamp: new Date().toISOString(),
+        rawReply: trimmed,
+        notes: "No mappable brief updates detected — review and clarify manually.",
+        applied: false,
+        changesAppliedCount: 0,
+      };
+      onUpdateBrief({ ...brief, clientReplyLog: [entry, ...brief.clientReplyLog] });
+      setReplyDraft("");
+      return;
+    }
+    setReplyProposals(localProposals);
+
+    // Sync with server reconciliation endpoint in background without blocking instant UI response
+    void fetch("/api/reconcile", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ brief, clientReply: trimmed }),
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { proposals?: ReplyProposal[] } | null) => {
+        if (data && Array.isArray(data.proposals) && data.proposals.length > localProposals.length) {
+          setReplyProposals(data.proposals);
+        }
+      })
+      .catch(() => {
+        // local proposals already active
+      });
   };
 
-  const { verifiedQuotesCount, approvedChecklist, openConflictsCount, visibleItems } = useMemo(() => {
+  const applyReviewedReply = () => {
+    if (!replyDraft.trim()) return;
+    const reconciled = applyReplyProposals(brief, replyDraft.trim(), replyProposals);
+    onUpdateBrief(reconciled);
+    setReplyDraft("");
+    setReplyProposals([]);
+  };
+
+  const { verifiedQuotesCount, approvedChecklist, openConflictsCount, visibleItems, lockGate } = useMemo(() => {
     let verified = 0;
     const approved: BriefItem[] = [];
     const filtered: BriefItem[] = [];
     for (const item of brief.items) {
       if (item.spanStart !== null) verified += 1;
-      if (item.status === "confirmed" && item.humanApproved) approved.push(item);
+      if (isCommitmentEligible(item, brief.conflicts)) approved.push(item);
       if (filterStatus === "all" || item.status === filterStatus) filtered.push(item);
     }
     const openConflicts = brief.conflicts.reduce((acc, c) => acc + (c.resolved ? 0 : 1), 0);
+    const gate = canLockVersion1(brief.items, brief.conflicts);
     return {
       verifiedQuotesCount: verified,
       approvedChecklist: approved,
       openConflictsCount: openConflicts,
       visibleItems: filtered,
+      lockGate: gate,
     };
   }, [brief.items, brief.conflicts, filterStatus]);
 
@@ -405,17 +462,32 @@ export function BriefAuditView({
 
                   <div className="flex items-center gap-2">
                     {item.status === "confirmed" ? (
-                      <label className="inline-flex min-h-11 items-center gap-2 rounded-md px-2.5 py-2 text-xs font-medium text-[#08443C] hover:bg-[#E2F3EF]/60">
-                        <input
-                          type="checkbox"
-                          checked={item.humanApproved}
-                          onChange={(e) =>
-                            updateItem(item.id, { humanApproved: e.target.checked })
-                          }
-                          className="h-4 w-4 accent-[#0B6B5F]"
-                        />
-                        In checklist
-                      </label>
+                      (() => {
+                        const elig = evaluateItemEligibility(
+                          { ...item, humanApproved: true },
+                          brief.conflicts
+                        );
+                        return elig.eligible ? (
+                          <label className="inline-flex min-h-11 items-center gap-2 rounded-md px-2.5 py-2 text-xs font-medium text-[#08443C] hover:bg-[#E2F3EF]/60">
+                            <input
+                              type="checkbox"
+                              checked={item.humanApproved}
+                              onChange={(e) =>
+                                updateItem(item.id, { humanApproved: e.target.checked })
+                              }
+                              className="h-4 w-4 accent-[#0B6B5F]"
+                            />
+                            In checklist
+                          </label>
+                        ) : (
+                          <span
+                            title={elig.reasons.join(" ")}
+                            className="rounded bg-[#FDE8EB] px-2 py-1 text-[11px] font-semibold text-[#7D1824]"
+                          >
+                            Blocked
+                          </span>
+                        );
+                      })()
                     ) : null}
                     <button
                       type="button"
@@ -532,18 +604,59 @@ export function BriefAuditView({
             />
           </div>
           <div>
-            <button
-              type="button"
-              onClick={logClientReply}
-              className="mt-3 min-h-11 rounded-md bg-[#14191F] px-4 py-2 text-xs font-semibold text-white hover:bg-[#2A333E]"
-            >
-              Save reply
-            </button>
+            <div className="mt-3 flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={reviewClientReply}
+                className="min-h-11 rounded-md bg-[#14191F] px-4 py-2 text-xs font-semibold text-white hover:bg-[#2A333E]"
+              >
+                Reconcile reply
+              </button>
+              {replyProposals.length > 0 ? (
+                <button
+                  type="button"
+                  onClick={applyReviewedReply}
+                  className="min-h-11 rounded-md bg-[#0B6B5F] px-4 py-2 text-xs font-semibold text-white hover:bg-[#08544B]"
+                >
+                  Apply {replyProposals.filter((p) => p.accepted).length} update(s)
+                </button>
+              ) : null}
+            </div>
+
+            {replyProposals.length > 0 ? (
+              <div className="mt-3 space-y-2 border-l-2 border-[#0B6B5F] bg-[#F2F7F6] p-3 text-xs">
+                <div className="font-semibold text-[#08443C]">
+                  Proposed updates from client reply (review before applying):
+                </div>
+                {replyProposals.map((p) => (
+                  <label key={p.id} className="flex items-start gap-2 text-[#14191F]">
+                    <input
+                      type="checkbox"
+                      checked={p.accepted}
+                      onChange={(e) =>
+                        setReplyProposals((prev) =>
+                          prev.map((x) =>
+                            x.id === p.id ? { ...x, accepted: e.target.checked } : x
+                          )
+                        )
+                      }
+                      className="mt-0.5 h-4 w-4 accent-[#0B6B5F]"
+                    />
+                    <span>
+                      <span className="font-medium">{p.label}</span>{" "}
+                      <span className="text-[#55606E]">(“{p.evidenceQuote}”)</span>
+                    </span>
+                  </label>
+                ))}
+              </div>
+            ) : null}
+
             {brief.clientReplyLog.length > 0 ? (
               <div className="mt-3 space-y-2 border-t border-[#ECEFE9] pt-3">
                 {brief.clientReplyLog.map((r) => (
                   <div key={r.id} className="border-l-2 border-[#DCE0DB] pl-3 text-xs">
                     <p className="text-[#14191F]">“{r.rawReply}”</p>
+                    <p className="mt-0.5 text-[11px] text-[#55606E]">{r.notes}</p>
                     <p className="tabular-nums mt-0.5 text-[11px] text-[#55606E]">
                       {new Date(r.timestamp).toLocaleString()}
                     </p>
@@ -581,13 +694,18 @@ export function BriefAuditView({
             <button
               type="button"
               onClick={() => onLockVersion1(approvalQuote)}
-              disabled={approvedChecklist.length === 0}
+              disabled={!lockGate.allowed}
               className="mt-3 min-h-11 rounded-md bg-[#0B6B5F] px-4 py-2 text-xs font-semibold text-white hover:bg-[#08544B] disabled:cursor-not-allowed disabled:opacity-45"
             >
               {brief.lockedVersion
                 ? "Update version 1 lock"
                 : `Lock version 1 (${approvedChecklist.length} confirmed)`}
             </button>
+            {!lockGate.allowed && lockGate.reason ? (
+              <p role="alert" className="mt-2 text-xs font-medium text-[#B42334]">
+                {lockGate.reason}
+              </p>
+            ) : null}
             {brief.lockedVersion ? (
               <div className="mt-3 border-l-2 border-[#0B6B5F] bg-[#F2F7F6] px-3 py-2 text-xs text-[#08443C]">
                 <p className="font-semibold">

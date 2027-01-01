@@ -8,7 +8,12 @@ import type {
   FreelancerParams,
   ScopeDeltaItem,
 } from "@/lib/types";
-import { calculateDeltaImpact, extractScopeDeltaCandidates } from "@/lib/commitment";
+import {
+  MAX_ITEM_HOURS,
+  calculateDeltaImpact,
+  extractScopeDeltaCandidates,
+} from "@/lib/commitment";
+import { isCommitmentEligible } from "@/lib/eligibility";
 import { formatChangeOrderReply } from "@/lib/export";
 import { FeasibilityCharts } from "@/components/FeasibilityCharts";
 
@@ -45,7 +50,7 @@ export function ScopeChangesView({
   const [deltas, setDeltas] = useState<ScopeDeltaItem[]>([]);
   const [copiedReply, setCopiedReply] = useState(false);
 
-  const approvedItems = brief.items.filter((i) => i.status === "confirmed" && i.humanApproved);
+  const approvedItems = brief.items.filter((i) => isCommitmentEligible(i, brief.conflicts));
   const isV1Locked = brief.lockedVersion !== null;
 
   const compareAgainstV1 = () => {
@@ -186,6 +191,9 @@ export function ScopeChangesView({
               {approvedItems.map((item) => {
                 const invalidRange =
                   item.minHours !== null && item.maxHours !== null && item.minHours > item.maxHours;
+                const exceedsMax =
+                  (item.minHours !== null && item.minHours > MAX_ITEM_HOURS) ||
+                  (item.maxHours !== null && item.maxHours > MAX_ITEM_HOURS);
                 return (
                   <div
                     key={item.id}
@@ -197,6 +205,10 @@ export function ScopeChangesView({
                       {invalidRange ? (
                         <p role="alert" className="mt-0.5 text-[11px] font-medium text-[#B42334]">
                           Min hours cannot exceed max hours.
+                        </p>
+                      ) : exceedsMax ? (
+                        <p role="alert" className="mt-0.5 text-[11px] font-medium text-[#B42334]">
+                          Effort hours cannot exceed {MAX_ITEM_HOURS.toLocaleString("en-IN")}h per item.
                         </p>
                       ) : null}
                     </div>
@@ -342,49 +354,93 @@ export function ScopeChangesView({
               {deltas.map((d) => {
                 const invalidRange =
                   d.minHours !== null && d.maxHours !== null && d.minHours > d.maxHours;
+                const isInformational =
+                  d.kind === "unchanged_constraint" || d.kind === "rejected_change";
+                const hasUnitPrice = d.unitQuantity != null && d.unitPrice != null;
+                const unitDerivedTotal = hasUnitPrice
+                  ? Math.round(d.unitQuantity! * d.unitPrice! * 100) / 100
+                  : null;
+                const unitSym =
+                  d.currency === "USD" ? "$" : d.currency === "EUR" ? "€" : d.currency === "GBP" ? "£" : "₹";
+                const badgeLabel: Record<typeof d.kind, string> = {
+                  new_scope: "New scope",
+                  approved_change: "Approved change",
+                  proposed_change: "Proposed (unapproved)",
+                  removed_scope: "Removed scope",
+                  modified_scope: "Modified scope",
+                  rejected_change: "Not approved",
+                  unchanged_constraint: "Schedule / constraint",
+                  commercial_term: "Commercial term",
+                };
                 return (
                   <div
                     key={d.id}
-                    className="flex flex-wrap items-center justify-between gap-2 border-l-2 border-[#C77D0A] bg-[#FDF8EC]/50 py-3 pl-3.5 pr-2 text-xs"
+                    className={`flex flex-wrap items-center justify-between gap-2 border-l-2 py-3 pl-3.5 pr-2 text-xs ${
+                      d.kind === "approved_change"
+                        ? "border-[#0B6B5F] bg-[#F2F7F6]/70"
+                        : isInformational
+                          ? "border-[#8C96A3] bg-[#F5F6F4]"
+                          : "border-[#C77D0A] bg-[#FDF8EC]/50"
+                    }`}
                   >
-                    <div className="flex items-center gap-2.5">
-                      <span className="rounded bg-[#FBE2A8] px-1.5 py-0.5 text-[10px] font-bold text-[#5C3400]">
-                        New scope
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="rounded bg-[#E2E8F0] px-1.5 py-0.5 text-[10px] font-bold text-[#14191F]">
+                        {badgeLabel[d.kind]}
                       </span>
                       <span className="font-semibold text-[#14191F]">{d.title}</span>
+                      {unitDerivedTotal !== null ? (
+                        <span
+                          className={`tabular-nums rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                            d.approvalState === "approved"
+                              ? "bg-[#E2F3EF] text-[#08443C]"
+                              : "bg-[#FDF1D3] text-[#6B3F00]"
+                          }`}
+                        >
+                          {d.approvalState === "approved" ? "Approved" : "Potential impact (not approved)"}:{" "}
+                          {d.unitQuantity} × {unitSym}
+                          {d.unitPrice!.toLocaleString("en-IN")} = {unitSym}
+                          {unitDerivedTotal.toLocaleString("en-IN")}
+                        </span>
+                      ) : d.clientApprovedAdditionalInr !== null ? (
+                        <span className="tabular-nums rounded bg-[#E2F3EF] px-1.5 py-0.5 text-[10px] font-semibold text-[#08443C]">
+                          Client approved +₹{d.clientApprovedAdditionalInr.toLocaleString("en-IN")}
+                        </span>
+                      ) : null}
                     </div>
-                    <div className="flex items-center gap-1.5">
-                      <input
-                        type="number"
-                        inputMode="numeric"
-                        autoComplete="off"
-                        min={0}
-                        placeholder="Min"
-                        aria-label={`Minimum hours for ${d.title}`}
-                        aria-invalid={invalidRange}
-                        value={d.minHours ?? ""}
-                        onChange={(e) => updateDeltaHours(d.id, parseNum(e.target.value), d.maxHours)}
-                        className={`tabular-nums min-h-11 w-20 rounded-md border bg-white px-2 py-2 text-xs ${
-                          invalidRange ? "border-[#B42334]" : "border-[#DCE0DB]"
-                        }`}
-                      />
-                      <span className="text-[#55606E]">to</span>
-                      <input
-                        type="number"
-                        inputMode="numeric"
-                        autoComplete="off"
-                        min={0}
-                        placeholder="Max"
-                        aria-label={`Maximum hours for ${d.title}`}
-                        aria-invalid={invalidRange}
-                        value={d.maxHours ?? ""}
-                        onChange={(e) => updateDeltaHours(d.id, d.minHours, parseNum(e.target.value))}
-                        className={`tabular-nums min-h-11 w-20 rounded-md border bg-white px-2 py-2 text-xs ${
-                          invalidRange ? "border-[#B42334]" : "border-[#DCE0DB]"
-                        }`}
-                      />
-                      <span className="text-[#55606E]">hrs</span>
-                    </div>
+                    {!isInformational && !hasUnitPrice ? (
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="number"
+                          inputMode="numeric"
+                          autoComplete="off"
+                          min={0}
+                          placeholder="Min"
+                          aria-label={`Minimum hours for ${d.title}`}
+                          aria-invalid={invalidRange}
+                          value={d.minHours ?? ""}
+                          onChange={(e) => updateDeltaHours(d.id, parseNum(e.target.value), d.maxHours)}
+                          className={`tabular-nums min-h-11 w-20 rounded-md border bg-white px-2 py-2 text-xs ${
+                            invalidRange ? "border-[#B42334]" : "border-[#DCE0DB]"
+                          }`}
+                        />
+                        <span className="text-[#55606E]">to</span>
+                        <input
+                          type="number"
+                          inputMode="numeric"
+                          autoComplete="off"
+                          min={0}
+                          placeholder="Max"
+                          aria-label={`Maximum hours for ${d.title}`}
+                          aria-invalid={invalidRange}
+                          value={d.maxHours ?? ""}
+                          onChange={(e) => updateDeltaHours(d.id, d.minHours, parseNum(e.target.value))}
+                          className={`tabular-nums min-h-11 w-20 rounded-md border bg-white px-2 py-2 text-xs ${
+                            invalidRange ? "border-[#B42334]" : "border-[#DCE0DB]"
+                          }`}
+                        />
+                        <span className="text-[#55606E]">hrs</span>
+                      </div>
+                    ) : null}
                   </div>
                 );
               })}
@@ -394,9 +450,17 @@ export function ScopeChangesView({
               <p className="tabular-nums font-semibold text-[#14191F]">
                 {deltaImpact.hasInvalidRange
                   ? "Fix invalid min/max hour range to calculate additional cost."
-                  : deltaImpact.allEstimated && deltaImpact.minCost !== null && deltaImpact.maxCost !== null
-                    ? `Additional effort: ${deltaImpact.minHours}–${deltaImpact.maxHours} hours, additional cost: ₹${deltaImpact.minCost.toLocaleString("en-IN")}–₹${deltaImpact.maxCost.toLocaleString("en-IN")}`
-                    : "Enter min and max hours for each addition to calculate cost."}
+                  : deltaImpact.approvedUnitTotal !== null
+                    ? `Approved unit-price delta: ${deltaImpact.unitCurrency === "USD" ? "$" : deltaImpact.unitCurrency === "EUR" ? "€" : deltaImpact.unitCurrency === "GBP" ? "£" : "₹"}${deltaImpact.approvedUnitTotal.toLocaleString("en-IN")}${
+                        deltaImpact.potentialUnitTotal !== null
+                          ? ` • Potential impact (not approved): ${deltaImpact.unitCurrency === "USD" ? "$" : deltaImpact.unitCurrency === "EUR" ? "€" : deltaImpact.unitCurrency === "GBP" ? "£" : "₹"}${deltaImpact.potentialUnitTotal.toLocaleString("en-IN")}`
+                          : ""
+                      }`
+                    : deltaImpact.potentialUnitTotal !== null
+                      ? `Potential impact (not approved): ${deltaImpact.unitCurrency === "USD" ? "$" : deltaImpact.unitCurrency === "EUR" ? "€" : deltaImpact.unitCurrency === "GBP" ? "£" : "₹"}${deltaImpact.potentialUnitTotal.toLocaleString("en-IN")}`
+                      : deltaImpact.allEstimated && deltaImpact.minCost !== null && deltaImpact.maxCost !== null
+                        ? `Additional effort: ${deltaImpact.minHours}–${deltaImpact.maxHours} hours, additional cost: ₹${deltaImpact.minCost.toLocaleString("en-IN")}–₹${deltaImpact.maxCost.toLocaleString("en-IN")}`
+                        : "Enter min and max hours for hourly additions to calculate cost."}
               </p>
               <p className="mt-2.5 bg-white p-3 font-serif text-sm leading-relaxed text-[#14191F]">
                 “{changeReply}”
