@@ -1,3 +1,4 @@
+import { deriveTerms, isReference, restrictedSpeaker } from "./terms";
 import { quantityConflicts } from "./quantities";
 import type {
   AuthorityLevel,
@@ -67,7 +68,7 @@ const DRAFT_SECTION_RE = /\b(draft\s*:|ai draft\s*:|expanded idea\s*:)/i;
 
 function isExclusion(text: string) {
   // A negative quantifier, timing dependency or waived fee is not a removed deliverable.
-  const remainder = text.replace(/\b(?:no (?:more|less|later|earlier) than|not (?:exceed|before|after|until|later than|less than|more than)|without (?:any )?(?:additional|extra) (?:[\w-]+ ){0,2}(?:costs?|charges?|fees?)|not per [\w-]+|no public launch before)\b/gi, "");
+  const remainder = text.replace(/\b(?:no|not) (?:later than|earlier than|more than|less than|greater than|to exceed|per\b|only\b)|\b(?:without|no) (?:any )?(?:extra|additional) (?:[\w-]+ ){0,2}(?:fee|cost|charge|payment)s?\b|\bnot (?:an? )?(?:additional|extra) (?:charge|fee|payment)\b/gi,"").replace(/\b(?:no (?:more|less|later|earlier) than|not (?:exceed|before|after|until|later than|less than|more than)|without (?:any )?(?:additional|extra) (?:[\w-]+ ){0,2}(?:costs?|charges?|fees?)|not per [\w-]+|no public launch before)\b/gi, "");
   return NEGATION_RE.test(remainder);
 }
 
@@ -80,7 +81,7 @@ const COMPOUND_EXCLUSION_RE =
 const CODE_MIXED_EXCLUSION_RE =
   /\b([a-z0-9][a-z0-9\s-]{1,35}?)\s+(?:venam|vendam|nahi\s+chahiye)\b/i;
 
-const CONDITIONAL_GATE = /\b(?:must not|cannot|may not|do not|no)\b[^.!?]{1,100}\b(?:until|before receiving|without (?:the |an? )?(?:written |prior )?permission)\b|\bonly (?:after|once|upon)\b/i;
+const CONDITIONAL_GATE = /\b(?:must not|cannot|may not|do not|no)\b[^.!?]{1,100}\b(?:until|before receiving|without (?:[\w’\x27-]+ ){0,4}(?:permission|consent|approval|authori[sz]ation))\b|\bonly (?:after|once|upon)\b/i;
 const APPROVAL_GATE_RE =
   /\b(do\s+not\s+(?:start|begin|proceed|book|produce|print|ship|publish|manufacture|launch)|don['’]?t\s+(?:start|begin|proceed|book|produce|print|ship|publish|manufacture|launch)|wait\s+until|pending\s+(?:[a-z]+\s+){0,2}approval|until\s+[a-z0-9\s-]{2,40}\s+(?:is\s+)?approved)\b/i;
 
@@ -101,7 +102,7 @@ export function detectAuthorityLevel(
   inDraftZone: boolean
 ): AuthorityLevel {
   if (inDraftZone) return "untrusted_reference";
-  if (HISTORICAL_REF_RE.test(clause)) return "previous_project_reference";
+  if (isReference(clause) || HISTORICAL_REF_RE.test(clause)) return "previous_project_reference";
   if (NON_AUTH_SUGGESTION_RE.test(clause) && !AUTHORITATIVE_COMMIT_RE.test(clause)) {
     return "non_authoritative_suggestion";
   }
@@ -135,6 +136,15 @@ export function findVerifiedSpan(source: string, quote: string | null): SpanMatc
     return { start: match.index, end: match.index + match[0].length, exactText: match[0] };
   }
 
+  // Recover punctuation-only variants without fabricating source offsets.
+  const fold = (v: string) => v.normalize("NFKC").replace(/[‘’]/g,"'").replace(/[“”]/g,'"').replace(/[–—]/g,"-").toLowerCase();
+  const pairs = [...source.matchAll(/\S+/gu)];
+  const wanted = fold(trimmed).split(/\s+/);
+  const start = pairs.findIndex((v,i)=> fold(v[0])===wanted[0] && wanted.every((w,j)=>pairs[i+j] && fold(pairs[i+j][0])===w));
+  if(start>=0){
+    const a=pairs[start].index!, last=pairs[start+wanted.length-1], b=last.index!+last[0].length;
+    return {start:a,end:b,exactText:source.slice(a,b)};
+  }
   return null;
 }
 
@@ -194,7 +204,9 @@ export function extractWorkingDays(source: string): number | null {
   const wordToNum: Record<string, number> = {
     one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10,
   };
-  const m = source.match(/\b(\d+|one|two|three|four|five|six|seven|eight|nine|ten)\s*(?:working\s+)?days?\b/i);
+  const windows = source.split(/(?<=[.!?])\s+|\n+/).filter(c=>!isReference(c) && !/\b(?:after|following|postpone|delay|calendar days|within .*receipt)\b/i.test(c));
+  const duration = windows.find(c=>/working days?/i.test(c)) ?? windows.join(" ");
+  const m = duration.match(/\b(\d+|one|two|three|four|five|six|seven|eight|nine|ten)\s*(?:working\s+)?days?\b/i);
   if (!m) return null;
   const val = m[1].toLowerCase();
   return wordToNum[val] ?? parseInt(val, 10);
@@ -490,7 +502,7 @@ export function verifyAndGateSuggestion(
 
     // Rule 1: Fabricated or unverified quote cannot be Confirmed
     if (!span) {
-      if (candidate.status === "confirmed") {
+      if (candidate.status === "confirmed" || candidate.status === "excluded") {
         finalStatus = "unclear";
         guardrailReason = "No matching source phrase found in original message; held in Unclear.";
         guardrails.push({
@@ -530,14 +542,18 @@ export function verifyAndGateSuggestion(
       return;
     }
 
-    const clause = getSurroundingClause(originalText, span.start, span.end);
+    const context = getSurroundingClause(originalText, span.start, span.end);
+    // Keep the source's negation, but isolate independent coordinated predicates.
+    const parts = context.split(/[,;]?\s+(?:but|whereas|while|and)\s+(?=(?:we|they|the client|you|i|no |do not|must not|without |will |must |shall |it |these |their ))/i);
+    const local = parts.filter(part=>part.includes(span.exactText));
+    const clause = local.length===1 ? local[0] : context;
     const clauseSmells = detectSmellsInText(clause);
     clauseSmells.forEach((s) => {
       if (!smells.includes(s.label)) smells.push(s.label);
     });
 
     const inDraftZone = draftZoneStart !== null && span.start >= draftZoneStart;
-    const authorityLevel = detectAuthorityLevel(clause, inDraftZone);
+    const authorityLevel = restrictedSpeaker(originalText,span.start) && /approve|spend|[₹$£€]/i.test(clause) ? "non_authoritative_suggestion" : detectAuthorityLevel(clause, inDraftZone);
     const isApprovalGate = APPROVAL_GATE_RE.test(clause) || CONDITIONAL_GATE.test(clause);
     const compoundMatch = !/\bwithout (?:any )?(?:extra|additional)\b/i.test(clause) && COMPOUND_EXCLUSION_RE.exec(clause);
     let finalCategory = candidate.category;
@@ -648,6 +664,15 @@ export function verifyAndGateSuggestion(
       intent = finalStatus === "future" ? "optional" : finalStatus === "excluded" ? "excluded" : "mandatory";
     }
 
+    if (finalStatus==="confirmed") {
+      const unsupported=extractMonetaryMentions(candidate.title+" "+candidate.detail).some(m=>
+        !extractMonetaryMentions(clause).some(e=>e.currency===m.currency && e.amount===m.amount));
+      if(unsupported){
+        finalStatus="unclear";
+        intent="tentative";
+        guardrailReason="The cited phrase does not support this amount.";
+      }
+    }
     if (finalCategory === "budget" && finalStatus === "confirmed") {
       const evidence = extractMonetaryMentions(clause);
       if (!evidence.length || evidence.some(m => ["HISTORICAL_REFERENCE", "SPECULATION", "CONTINGENT", "UNTRUSTED_REFERENCE"].includes(m.role))) {
@@ -759,10 +784,17 @@ export function verifyAndGateSuggestion(
         ["HISTORICAL_REFERENCE", "SPECULATION", "CONTINGENT", "PAYMENT"].includes(r)) ||
         (roles.includes("UNIT_PRICE") && roles.includes("ADDITIVE_FEE"))) return;
     }
-    const isDistinctPhases =
-      /\bphase\s*1\b/i.test(getSurroundingClause(originalText, sA.start, sA.end)) &&
-      /\bphase\s*2\b/i.test(getSurroundingClause(originalText, sB.start, sB.end));
-    if (isDistinctPhases) return;
+    const contexts = [sA,sB].map(q=>getSurroundingClause(originalText,q.start,q.end));
+    if(contexts.some((v,i)=>restrictedSpeaker(originalText,[sA,sB][i].start) || isReference(v) || ["non_authoritative_suggestion","untrusted_reference","previous_project_reference"].includes(
+      detectAuthorityLevel(v,draftZoneStart!==null && [sA,sB][i].start>=draftZoneStart)))) return;
+    const phases=contexts.map(v=>v.match(/\b(?:phase|tranche|batch)\s+\w+/i)?.[0].toLowerCase());
+    if(phases[0] && phases[1] && phases[0]!==phases[1]) return;
+    if(a.length && b.length){
+      const roles=[...a,...b].map(m=>m.role);
+      if(roles.every(r=>r==="UNIT_PRICE") && /\bfirst\b/i.test(contexts.join(" ")) && /\b(?:beyond|remaining|thereafter|above)\b/i.test(contexts.join(" ")))return;
+      if(roles.includes("UNIT_PRICE") && roles.includes("ADDITIVE_FEE")) return;
+      if(roles.includes("PAYMENT") && roles.includes("CONTINGENT")) return;
+    }
     verifiedConflicts.push({
       id: `conflict-${idx + 1}`,
       title: c.title,
@@ -785,11 +817,14 @@ export function verifyAndGateSuggestion(
   for (const dc of detConflicts) {
     const alreadyExists = verifiedConflicts.some(
       (vc) =>
-        vc.quoteA.toLowerCase() === dc.quoteA.toLowerCase() ||
-        vc.quoteB.toLowerCase() === dc.quoteB.toLowerCase() ||
-        vc.title.toLowerCase() === dc.title.toLowerCase()
+        (vc.quoteA === dc.quoteA && vc.quoteB === dc.quoteB) ||
+        (vc.quoteB === dc.quoteA && vc.quoteA === dc.quoteB)
     );
     if (!alreadyExists) verifiedConflicts.push(dc);
+    else if(dc.id.startsWith("bounds-")){
+      const idx=verifiedConflicts.findIndex(vc=>(vc.quoteA===dc.quoteA && vc.quoteB===dc.quoteB)||(vc.quoteA===dc.quoteB && vc.quoteB===dc.quoteA));
+      if(idx>=0) verifiedConflicts[idx]=dc;
+    }
   }
 
   // CRITICAL ENFORCEMENT: Link conflicts to affected items & demote conflicting Confirmed items
@@ -826,6 +861,7 @@ export function verifyAndGateSuggestion(
     mode,
     projectTitle: raw.projectTitle,
     summary: raw.summary,
+    terms: deriveTerms(originalText.slice(0,draftZoneStart ?? originalText.length)),
     originalText,
     redactedText: redaction.redactedText,
     items: augmented.items,
@@ -833,7 +869,7 @@ export function verifyAndGateSuggestion(
     questions: augmented.questions,
     guardrails: enforced.guardrails,
     statedBudgetInr: extractBudgetInr(originalText),
-    statedWorkingDays: raw.statedWorkingDays ?? extractWorkingDays(originalText),
+    statedWorkingDays: extractWorkingDays(originalText),
     clientReplyLog: [],
     lockedVersion: null,
     aiNotice,

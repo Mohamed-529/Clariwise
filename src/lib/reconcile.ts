@@ -1,6 +1,19 @@
+import { completionDeadline } from "./dependencies";
+import {
+  describeTerms,
+  deriveTerms,
+  isReference,
+  revisedTerms,
+  restrictedSpeaker,
+  numberValue,
+} from "./terms";
 import type { BriefAnalysis, BriefItem, ReplyProposal } from "./types";
 
-import { extractAuthoritativeBudgetInr, extractUnitQuantityPricing, extractMonetaryMentions } from "./financial";
+import {
+  extractAuthoritativeBudgetInr,
+  extractUnitQuantityPricing,
+  extractMonetaryMentions,
+} from "./financial";
 import { enforceConflictConsequences } from "./eligibility";
 import { extractWorkingDays } from "./deterministic";
 
@@ -19,7 +32,7 @@ const CONFIRM_RE =
 function splitReplyClauses(reply: string): string[] {
   const masked = reply.replace(
     /(?:₹|INR|Rs\.?|\$|USD|€|EUR|£|GBP|AED)\s*\d[\d,]*(?:\.\d+)?/gi,
-    (m) => m.replace(/,/g, "__COMMA__")
+    (m) => m.replace(/,/g, "__COMMA__"),
   );
   return masked
     .split(/(?<=[.!?])\s+|\n+|;\s*/)
@@ -29,14 +42,34 @@ function splitReplyClauses(reply: string): string[] {
 
 function tokenOverlapScore(a: string, b: string): number {
   const stop = new Set([
-    "the", "and", "for", "with", "need", "want", "will", "that", "this",
-    "from", "have", "launch", "only", "still", "not", "for",
+    "the",
+    "and",
+    "for",
+    "with",
+    "need",
+    "want",
+    "will",
+    "that",
+    "this",
+    "from",
+    "have",
+    "launch",
+    "only",
+    "still",
+    "not",
+    "for",
   ]);
   const tokA = new Set(
-    a.toLowerCase().split(/[^a-z0-9]+/).filter((t) => t.length >= 3 && !stop.has(t))
+    a
+      .toLowerCase()
+      .split(/[^a-z0-9]+/)
+      .filter((t) => t.length >= 3 && !stop.has(t)),
   );
   const tokB = new Set(
-    b.toLowerCase().split(/[^a-z0-9]+/).filter((t) => t.length >= 3 && !stop.has(t))
+    b
+      .toLowerCase()
+      .split(/[^a-z0-9]+/)
+      .filter((t) => t.length >= 3 && !stop.has(t)),
   );
   let hits = 0;
   for (const t of tokA) {
@@ -54,20 +87,88 @@ function tokenOverlapScore(a: string, b: string): number {
  * - Recomputes budget cleanly from explicit total or unitQuantity * unitPrice
  */
 function ignoreReply(brief: BriefAnalysis, text: string) {
-  const key = (s: string) => s.trim().replace(/\s+/g, " ").toLowerCase();
-  return !text.trim() || brief.clientReplyLog.some(r => r.applied && key(r.rawReply) === key(text)) ||
-    /\b(?:historical reference|for reference only|predates?|resurfaced|old (?:email|message|proposal)|unreviewed draft)\b/i.test(text);
+  const key = (s: string) =>
+    s
+      .normalize("NFKC")
+      .trim()
+      .replace(/(?<=\d),(?=\d)/g, "")
+      .replace(/[.!?]+$/, "")
+      .replace(/\s+/g, " ")
+      .toLowerCase();
+  return (
+    !text.trim() ||
+    brief.clientReplyLog.some(
+      (r) => r.applied && key(r.rawReply) === key(text),
+    ) ||
+    /\b(?:historical reference|for reference only|predates?|resurfaced|old (?:email|message|proposal)|unreviewed draft)\b/i.test(
+      text,
+    )
+  );
 }
 
-export function generateReplyProposals(brief: BriefAnalysis, rawReply: string): ReplyProposal[] {
+export function generateReplyProposals(
+  brief: BriefAnalysis,
+  rawReply: string,
+): ReplyProposal[] {
   if (ignoreReply(brief, rawReply)) return [];
   const clauses = splitReplyClauses(rawReply);
   const total = extractAuthoritativeBudgetInr(rawReply);
   const proposals: ReplyProposal[] = [];
+  const current = brief.terms ?? deriveTerms(brief.originalText);
+  const revised = revisedTerms(brief.originalText, current, rawReply);
+  if (revised)
+    proposals.push({
+      id: "commercial-review",
+      action: "review_terms",
+      targetId: null,
+      label: "Review revised terms · " + describeTerms(revised),
+      evidenceQuote: rawReply.trim(),
+      accepted: true,
+    });
+  const due = completionDeadline(brief.originalText, rawReply);
+  if (due)
+    proposals.push({
+      id: "computed-date",
+      action: "add_confirmed",
+      targetId: null,
+      label: "Calculated deadline · " + due,
+      evidenceQuote: rawReply.trim(),
+      accepted: true,
+    });
 
   for (const clause of clauses) {
+    if (
+      clause.endsWith("?") ||
+      isReference(clause) ||
+      restrictedSpeaker(rawReply, rawReply.indexOf(clause))
+    )
+      continue;
+    if (due && /completed on/i.test(clause)) continue;
+    if (
+      revised &&
+      /count|payment|advance|incentive|bonus|returned for revision/i.test(
+        clause,
+      )
+    )
+      continue;
+    if (
+      /\b(?:no change|remain[s]? unchanged|nothing else changes|do not change|without (?:any )?(?:extra|additional)|no additional (?:payment|fee))\b/i.test(
+        clause,
+      )
+    )
+      continue;
+    if (
+      /\b(?:revoked|revoke|rescinded|withdrawn|remove its)\b/i.test(clause) &&
+      revised
+    )
+      continue;
     // 0. Pending approval gate -> keep blocked, never promote to Confirmed!
-    if (STILL_PENDING_GATE_RE.test(clause)) {
+    if (
+      STILL_PENDING_GATE_RE.test(clause) ||
+      /\b(?:unless|until|without (?:prior |written )?(?:permission|approval)|before receiving|only after|not yet approved)\b/i.test(
+        clause,
+      )
+    ) {
       proposals.push({
         id: `prop-${proposals.length + 1}`,
         action: "flag_tentative",
@@ -80,21 +181,55 @@ export function generateReplyProposals(brief: BriefAnalysis, rawReply: string): 
       continue;
     }
 
-    const isNegated = NEGATION_RE.test(clause);
+    const isNegated = NEGATION_RE.test(
+      clause.replace(
+        /\b(?:no more than|not later than|not per|no less than|not to exceed|not only)\b/gi,
+        "",
+      ),
+    );
     const isTentative = TENTATIVE_RE.test(clause);
 
     // 1. Authoritative budget or derived quantity * unit price confirmation
     const unitPricing = extractUnitQuantityPricing(clause);
     const authBudget = extractAuthoritativeBudgetInr(clause);
     const amounts = extractMonetaryMentions(clause);
-    const pricedOrder = unitPricing?.currency === "INR" && amounts.length === 1 &&
-      amounts[0].role === "UNIT_PRICE" && CONFIRM_RE.test(clause) &&
+    if (
+      amounts.some((m) =>
+        [
+          "PAYMENT",
+          "HISTORICAL_REFERENCE",
+          "UNTRUSTED_REFERENCE",
+          "CONTINGENT",
+          "SPECULATION",
+        ].includes(m.role),
+      )
+    )
+      continue;
+    if (revised && amounts.some((m) => m.role === "ADDITIVE_FEE")) continue;
+    if (amounts.some((m) => m.role === "UNIT_PRICE") && !unitPricing) continue;
+    const pricedOrder =
+      unitPricing?.currency === "INR" &&
+      amounts.length === 1 &&
+      amounts[0].role === "UNIT_PRICE" &&
+      CONFIRM_RE.test(clause) &&
       !/\b(?:add|more|extra|increase|revoke|remove|reject)\b/i.test(clause);
-    const budget = pricedOrder && total === null ? unitPricing.total : authBudget === total ? total : null;
+    const budget =
+      pricedOrder && total === null
+        ? unitPricing.total
+        : authBudget === total
+          ? total
+          : null;
 
-    if (budget !== null && !isNegated && !isTentative && !/\b(last\s+time|another\s+supplier)\b/i.test(clause)) {
+    if (
+      budget !== null &&
+      !isNegated &&
+      !isTentative &&
+      !/\b(last\s+time|another\s+supplier)\b/i.test(clause)
+    ) {
       const missingBudget = brief.items.find(
-        (i) => i.category === "budget" && (i.status === "missing" || i.status === "unclear")
+        (i) =>
+          i.category === "budget" &&
+          (i.status === "missing" || i.status === "unclear"),
       );
       proposals.push({
         id: `prop-${proposals.length + 1}`,
@@ -114,7 +249,9 @@ export function generateReplyProposals(brief: BriefAnalysis, rawReply: string): 
     const days = extractWorkingDays(clause);
     if (days !== null && !isNegated && !isTentative) {
       const missingDate = brief.items.find(
-        (i) => i.category === "date" && (i.status === "missing" || i.status === "unclear")
+        (i) =>
+          i.category === "date" &&
+          (i.status === "missing" || i.status === "unclear"),
       );
       proposals.push({
         id: `prop-${proposals.length + 1}`,
@@ -131,7 +268,9 @@ export function generateReplyProposals(brief: BriefAnalysis, rawReply: string): 
     // 3. Explicit exclusion (English + Tanglish/Hinglish)
     if (isNegated) {
       const matchingItem = brief.items.find(
-        (i) => i.status !== "excluded" && tokenOverlapScore(clause, `${i.title} ${i.detail}`) >= 1
+        (i) =>
+          i.status !== "excluded" &&
+          tokenOverlapScore(clause, `${i.title} ${i.detail}`) >= 1,
       );
       if (matchingItem) {
         proposals.push({
@@ -173,7 +312,7 @@ export function generateReplyProposals(brief: BriefAnalysis, rawReply: string): 
 
     // 5. Partial conflict resolution: resolve ONLY the specific conflict directly answered
     const bestConflict = brief.conflicts
-      .filter((c) => !c.resolved)
+      .filter((c) => !c.resolved && !c.id.startsWith("bounds-"))
       .map((c) => ({
         conflict: c,
         score: tokenOverlapScore(clause, `${c.title} ${c.quoteA} ${c.quoteB}`),
@@ -183,7 +322,9 @@ export function generateReplyProposals(brief: BriefAnalysis, rawReply: string): 
     if (
       bestConflict &&
       bestConflict.score >= 1 &&
-      /\b(pilot|staging|public|prefer|use|instead|go\s+with|confirm|final|stick\s+to|choose)\b/i.test(clause)
+      /\b(pilot|staging|public|prefer|use|instead|go\s+with|confirm|final|stick\s+to|choose)\b/i.test(
+        clause,
+      )
     ) {
       proposals.push({
         id: `prop-${proposals.length + 1}`,
@@ -197,19 +338,27 @@ export function generateReplyProposals(brief: BriefAnalysis, rawReply: string): 
 
     // 6. Match against existing unclear/missing items
     const bestItem = brief.items
-      .filter((i) => i.status === "unclear" || i.status === "missing")
+      .filter(
+        (i) =>
+          (i.status === "unclear" || i.status === "missing") &&
+          !i.resolutionHistory.some((h) => h.source === "manual_edit") &&
+          !i.conflictIds.some((id) =>
+            brief.conflicts.some((c) => c.id === id && !c.resolved),
+          ),
+      )
       .map((i) => ({
         item: i,
         score:
           tokenOverlapScore(clause, `${i.title} ${i.detail}`) +
-          (/\b\d+\s*(?:pages?|units?|pieces?|items?|desks?|shirts?)\b/i.test(clause) &&
-          i.category === "deliverable"
+          (/\b\d+\s*(?:pages?|units?|pieces?|items?|desks?|shirts?)\b/i.test(
+            clause,
+          ) && i.category === "deliverable"
             ? 2
             : 0),
       }))
       .sort((a, b) => b.score - a.score)[0];
 
-    if (bestItem && bestItem.score >= 1) {
+    if (bestItem && bestItem.score >= 2 && !clause.endsWith("?")) {
       proposals.push({
         id: `prop-${proposals.length + 1}`,
         action: "confirm_item",
@@ -220,7 +369,8 @@ export function generateReplyProposals(brief: BriefAnalysis, rawReply: string): 
         accepted: true,
       });
     } else if (
-      (CONFIRM_RE.test(clause) || /\b\d+\s*(?:pages?|units?|pieces?|items?|modules?)\b/i.test(clause)) &&
+      (CONFIRM_RE.test(clause) ||
+        /\b\d+\s*(?:pages?|units?|pieces?|items?|modules?)\b/i.test(clause)) &&
       budget === null &&
       days === null
     ) {
@@ -239,7 +389,11 @@ export function generateReplyProposals(brief: BriefAnalysis, rawReply: string): 
     for (const q of brief.questions) {
       if (q.answered) continue;
       if (tokenOverlapScore(clause, `${q.question} ${q.reason}`) >= 1) {
-        if (!proposals.some((p) => p.action === "answer_question" && p.targetId === q.id)) {
+        if (
+          !proposals.some(
+            (p) => p.action === "answer_question" && p.targetId === q.id,
+          )
+        ) {
           proposals.push({
             id: `prop-${proposals.length + 1}`,
             action: "answer_question",
@@ -263,18 +417,99 @@ export function generateReplyProposals(brief: BriefAnalysis, rawReply: string): 
 export function applyReplyProposals(
   brief: BriefAnalysis,
   rawReply: string,
-  proposals: ReplyProposal[]
+  proposals: ReplyProposal[],
 ): BriefAnalysis {
   if (ignoreReply(brief, rawReply)) return brief;
   const now = new Date().toISOString();
-  const accepted = proposals.filter((p) => p.accepted);
+  const valid = generateReplyProposals(brief, rawReply);
+  const accepted = valid.filter((v) =>
+    proposals.some(
+      (p) =>
+        p.accepted &&
+        p.action === v.action &&
+        p.targetId === v.targetId &&
+        p.evidenceQuote === v.evidenceQuote &&
+        p.numericValue === v.numericValue &&
+        p.label === v.label,
+    ),
+  );
+  const before = brief.terms ?? deriveTerms(brief.originalText);
+  const terms = accepted.some((p) => p.action === "review_terms")
+    ? (revisedTerms(brief.originalText, before, rawReply) ?? before)
+    : before;
+  const delta =
+    terms.additions.filter((a) => !a.revoked).length -
+    before.additions.filter((a) => !a.revoked).length;
 
-  let items = brief.items.map((i) => ({ ...i, resolutionHistory: [...i.resolutionHistory] }));
+  let items = brief.items.map((i) => ({
+    ...i,
+    resolutionHistory: [...i.resolutionHistory],
+  }));
   let conflicts = brief.conflicts.map((c) => ({ ...c }));
   const questions = brief.questions.map((q) => ({ ...q }));
   let statedBudgetInr = brief.statedBudgetInr;
   let statedWorkingDays = brief.statedWorkingDays;
 
+  if (delta) {
+    const changes = terms.additions.filter((a) => !a.revoked);
+    for (const addition of terms.additions) {
+      const index = terms.additions.indexOf(addition);
+      if (addition.revoked && !before.additions[index]?.revoked) {
+        items = items.map((i) =>
+          i.sourceQuote === addition.quote
+            ? {
+                ...i,
+                status: "excluded",
+                humanApproved: false,
+                commitment: "excluded_by_client",
+                intent: "excluded",
+                resolutionHistory: [
+                  ...i.resolutionHistory,
+                  {
+                    timestamp: now,
+                    source: "client_reply",
+                    action: "Approval revoked",
+                    note: rawReply,
+                  },
+                ],
+              }
+            : i,
+        );
+      } else if (!addition.revoked && !before.additions[index]) {
+        accepted.push({
+          id: "addition-" + index,
+          action: "add_confirmed",
+          targetId: null,
+          label: "Approved scope addition",
+          accepted: true,
+          evidenceQuote: addition.quote,
+        });
+      }
+    }
+    conflicts = conflicts.map((c) => {
+      if (c.title !== "Roster exceeds available places") return c;
+      const counts = c.question.match(/(\d+) people for (\d+) places/);
+      if (!counts) return c;
+      const remaining = Number(counts[1]) - Number(counts[2]);
+      const covers = changes.some(
+        (a) =>
+          new RegExp(
+            "\\b(?:remaining|remaining group of) (?:[a-z]+|\\d+)\\b",
+            "i",
+          ).test(a.quote) &&
+          numberValue(
+            a.quote.match(/remaining (?:group of )?(\w+)/i)?.[1] ?? "",
+          ) === remaining,
+      );
+      questions.forEach((q) => {
+        if (q.question === c.question) {
+          q.answered = covers;
+          q.clientAnswer = covers ? rawReply : "";
+        }
+      });
+      return { ...c, resolved: covers, resolutionNote: covers ? rawReply : "" };
+    });
+  }
   for (const prop of accepted) {
     if (prop.action === "update_budget" && prop.numericValue !== undefined) {
       statedBudgetInr = prop.numericValue;
@@ -290,13 +525,21 @@ export function applyReplyProposals(
                 humanApproved: true,
                 resolutionHistory: [
                   ...i.resolutionHistory,
-                  { timestamp: now, action: "Budget confirmed", source: "client_reply", note: prop.evidenceQuote },
+                  {
+                    timestamp: now,
+                    action: "Budget confirmed",
+                    source: "client_reply",
+                    note: prop.evidenceQuote,
+                  },
                 ],
               }
-            : i
+            : i,
         );
       }
-    } else if (prop.action === "update_deadline" && prop.numericValue !== undefined) {
+    } else if (
+      prop.action === "update_deadline" &&
+      prop.numericValue !== undefined
+    ) {
       statedWorkingDays = prop.numericValue;
       if (prop.targetId) {
         items = items.map((i) =>
@@ -310,10 +553,15 @@ export function applyReplyProposals(
                 humanApproved: true,
                 resolutionHistory: [
                   ...i.resolutionHistory,
-                  { timestamp: now, action: "Deadline confirmed", source: "client_reply", note: prop.evidenceQuote },
+                  {
+                    timestamp: now,
+                    action: "Deadline confirmed",
+                    source: "client_reply",
+                    note: prop.evidenceQuote,
+                  },
                 ],
               }
-            : i
+            : i,
         );
       }
     } else if (prop.action === "exclude_item" && prop.targetId) {
@@ -328,10 +576,15 @@ export function applyReplyProposals(
               detail: `${i.detail} — Excluded in reply: "${prop.evidenceQuote}"`,
               resolutionHistory: [
                 ...i.resolutionHistory,
-                { timestamp: now, action: "Excluded by client reply", source: "client_reply", note: prop.evidenceQuote },
+                {
+                  timestamp: now,
+                  action: "Excluded by client reply",
+                  source: "client_reply",
+                  note: prop.evidenceQuote,
+                },
               ],
             }
-          : i
+          : i,
       );
     } else if (prop.action === "add_excluded") {
       const newItem: BriefItem = {
@@ -353,7 +606,12 @@ export function applyReplyProposals(
         dependencies: [],
         supersededBy: null,
         resolutionHistory: [
-          { timestamp: now, action: "Added exclusion from reply", source: "client_reply", note: prop.evidenceQuote },
+          {
+            timestamp: now,
+            action: "Added exclusion from reply",
+            source: "client_reply",
+            note: prop.evidenceQuote,
+          },
         ],
         guardrailReason: null,
         smells: [],
@@ -376,17 +634,25 @@ export function applyReplyProposals(
               guardrailReason: null,
               resolutionHistory: [
                 ...i.resolutionHistory,
-                { timestamp: now, action: "Confirmed by client reply", source: "client_reply", note: prop.evidenceQuote },
+                {
+                  timestamp: now,
+                  action: "Confirmed by client reply",
+                  source: "client_reply",
+                  note: prop.evidenceQuote,
+                },
               ],
             }
-          : i
+          : i,
       );
     } else if (prop.action === "add_confirmed") {
       const newItem: BriefItem = {
         id: `reply-conf-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        title: prop.evidenceQuote.replace(/[.!?]+$/, "").slice(0, 72),
+        title:
+          prop.id === "computed-date"
+            ? prop.label
+            : prop.evidenceQuote.replace(/[.!?]+$/, "").slice(0, 72),
         detail: prop.evidenceQuote,
-        category: "deliverable",
+        category: prop.id === "computed-date" ? "date" : "deliverable",
         status: "confirmed",
         owner: "freelancer",
         sourceQuote: prop.evidenceQuote,
@@ -401,7 +667,12 @@ export function applyReplyProposals(
         dependencies: [],
         supersededBy: null,
         resolutionHistory: [
-          { timestamp: now, action: "Confirmed from client reply", source: "client_reply", note: prop.evidenceQuote },
+          {
+            timestamp: now,
+            action: "Confirmed from client reply",
+            source: "client_reply",
+            note: prop.evidenceQuote,
+          },
         ],
         guardrailReason: null,
         smells: [],
@@ -430,9 +701,15 @@ export function applyReplyProposals(
         dependencies: [],
         supersededBy: null,
         resolutionHistory: [
-          { timestamp: now, action: "Kept pending from reply", source: "client_reply", note: prop.evidenceQuote },
+          {
+            timestamp: now,
+            action: "Kept pending from reply",
+            source: "client_reply",
+            note: prop.evidenceQuote,
+          },
         ],
-        guardrailReason: "Execution remains blocked until client gives explicit approval.",
+        guardrailReason:
+          "Execution remains blocked until client gives explicit approval.",
         smells: [],
         phase: null,
         minHours: null,
@@ -441,21 +718,32 @@ export function applyReplyProposals(
       items = [gateItem, ...items];
     } else if (prop.action === "resolve_conflict" && prop.targetId) {
       conflicts = conflicts.map((c) =>
-        c.id === prop.targetId ? { ...c, resolved: true, resolutionNote: prop.evidenceQuote } : c
+        c.id === prop.targetId
+          ? { ...c, resolved: true, resolutionNote: prop.evidenceQuote }
+          : c,
       );
     } else if (prop.action === "answer_question" && prop.targetId) {
       const qIdx = questions.findIndex((q) => q.id === prop.targetId);
       if (qIdx >= 0) {
-        questions[qIdx] = { ...questions[qIdx], answered: true, clientAnswer: prop.evidenceQuote };
+        questions[qIdx] = {
+          ...questions[qIdx],
+          answered: true,
+          clientAnswer: prop.evidenceQuote,
+        };
       }
     }
   }
 
-  const enforced = enforceConflictConsequences(items, conflicts, brief.guardrails);
+  const enforced = enforceConflictConsequences(
+    items,
+    conflicts,
+    brief.guardrails,
+  );
 
   return {
     ...brief,
     createdAt: now,
+    terms,
     items: enforced.items,
     conflicts: enforced.conflicts,
     questions,
@@ -467,7 +755,7 @@ export function applyReplyProposals(
         id: `reply-${Date.now()}`,
         timestamp: now,
         rawReply: rawReply.trim(),
-        notes: `Reconciled ${accepted.length} approved update(s) while preserving manual edits.`,
+        notes: `Reconciled ${accepted.length} approved update(s) while preserving manual edits. ${terms !== before ? describeTerms(terms) : ""}`,
         applied: accepted.length > 0,
         changesAppliedCount: accepted.length,
       },

@@ -1,3 +1,4 @@
+import { describeTerms } from "./terms";
 import type { BriefAnalysis, FeasibilityResult, ScopeDeltaItem } from "./types";
 import { calculateDeltaImpact } from "./commitment";
 import { isCommitmentEligible } from "./eligibility";
@@ -13,6 +14,7 @@ export function formatEditableBrief(brief: BriefAnalysis): string {
     `# ${brief.projectTitle}`,
     "",
     brief.summary,
+    ...(brief.terms && describeTerms(brief.terms) ? [describeTerms(brief.terms)] : []),
     "",
     "## Confirmed (Source-Verified)",
     ...(confirmed.length

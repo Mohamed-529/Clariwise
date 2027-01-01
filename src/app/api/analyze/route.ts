@@ -48,6 +48,11 @@ Rules:
 7. Non-authoritative suggestions never create binding conflicts against confirmed decision-maker approvals.
 8. Use universal, domain-agnostic wording in summaries, missing items, and questions (never assume software/websites unless the brief is software).
 
+9. Cite one contiguous verbatim source span per claim. Split independent predicates. Do not paraphrase quotes. Keep a requirement separate from an exception applying only to one stage or audience.
+10. Distinguish a restriction or pending prerequisite from a removed deliverable. A duration relative to a future event is not an available working-day allocation.
+11. Distinguish bounds, disjoint tiers, waived charges, embedded costs, advances, optional bonuses and exclusions. Compare costs only for matching scope, units, currency and time. Do not mark a rate and an additive fee as contradictory.
+12. Respect explicit limits on delegated authority. A superseded or quoted historical decision cannot override current authority. Do not promote an infeasible target to a promise to deliver.
+
 JSON Schema:
 {
   "projectTitle": string,

@@ -159,6 +159,7 @@ export const RawAiSuggestionSchema = z.object({
 export type RawAiSuggestion = z.infer<typeof RawAiSuggestionSchema>;
 
 export interface BriefAnalysis {
+  terms?: import("./terms").Terms;
   id: string;
   createdAt: string;
   mode: "gemini_verified" | "offline_deterministic";
@@ -189,6 +190,7 @@ export interface ClientReplyEntry {
 export interface ReplyProposal {
   id: string;
   action:
+    | "review_terms"
     | "confirm_item"
     | "exclude_item"
     | "add_confirmed"

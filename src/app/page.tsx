@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { describeTerms } from "@/lib/terms";
 import dynamic from "next/dynamic";
 import { Eye, Lock, Trash2, ArrowRight, ArrowDown, MessageSquareText, Feather, LoaderCircle, FileCheck2, ChartNoAxesCombined, ArrowUp } from "lucide-react";
 import type { BriefAnalysis, FreelancerParams } from "@/lib/types";
@@ -82,7 +83,7 @@ export default function HomePage() {
             ...p,
             hourlyRate: latest.lockedVersion?.hourlyRate || p.hourlyRate,
             availableDays: latest.lockedVersion?.statedWorkingDays ?? latest.statedWorkingDays,
-            clientBudget: latest.lockedVersion?.statedBudgetInr ?? latest.statedBudgetInr,
+            clientBudget: latest.statedBudgetInr ?? latest.lockedVersion?.statedBudgetInr ?? null,
           }));
         }
       })
@@ -607,7 +608,7 @@ export default function HomePage() {
           <div>
             <h2>{activeView === "changes" ? "Check the commitment" :
               conflicts ? "Resolve conflicting instructions" : openQuestions ? "Clarify the open questions" : "Review the scope"}</h2>
-            <p role="status">{draftChanged ? "Showing the previous review. Select Review brief to update it." : brief.aiNotice}</p>
+            <p role="status">{draftChanged ? "Showing the previous review. Select Review brief to update it." : [brief.aiNotice, brief.terms && describeTerms(brief.terms)].filter(Boolean).join(" · ")}</p>
           </div>
           <nav aria-label="Jump to section">
             {activeView === "review" ? <>
